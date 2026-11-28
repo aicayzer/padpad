@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/aicayzer/inkkit",
       "state" : {
-        "revision" : "413a025af62e5b8b7c745fe4e91041714ad62ac4",
-        "version" : "0.7.16"
+        "revision" : "c451dfffd81e8ea1adf4771714ae49cf8aadcaac",
+        "version" : "0.7.17"
       }
     },
     {

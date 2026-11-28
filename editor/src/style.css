@@ -14,6 +14,29 @@
   --inkkit-padding-top: 10px;
   --inkkit-padding-inline: 16px;
   --inkkit-padding-bottom: 48px;
+  /* An image PadPad can't show yet is one outlined row: its name, then its button at the end. */
+  --inkkit-file-placeholder-border: 1px solid var(--inkkit-rule-color);
+  --inkkit-file-placeholder-radius: 10px;
+  --inkkit-file-placeholder-min-height: 40px;
+  --inkkit-file-placeholder-padding: 0 6px 0 12px;
+  --inkkit-file-placeholder-gap: 8px;
+  --inkkit-file-placeholder-font-size: 0.9em;
+  --inkkit-file-placeholder-button-background: color-mix(
+    in srgb,
+    CanvasText 7%,
+    transparent
+  );
+  --inkkit-file-placeholder-button-hover-background: color-mix(
+    in srgb,
+    CanvasText 11%,
+    transparent
+  );
+  --inkkit-file-placeholder-button-border-color: transparent;
+  --inkkit-file-placeholder-button-hover-border-color: transparent;
+  --inkkit-file-placeholder-button-height: 26px;
+  --inkkit-file-placeholder-button-padding-inline: 10px;
+  --inkkit-file-placeholder-button-radius: 7px;
+  --inkkit-file-placeholder-button-font-weight: 500;
   color-scheme: light dark;
 }
 

@@ -457,9 +457,10 @@ enum PadFilePresentation: Equatable {
         case .image(let url, let mimeType, let label):
             ["kind": "image", "url": url, "mimeType": mimeType, "label": label]
         case .needsAccess(let label):
-            ["kind": "file", "appearance": "placeholder", "symbol": "image", "label": label, "action": Self.accessAction]
+            ["kind": "file", "appearance": "placeholder", "layout": "fill", "symbol": "image", "label": label,
+             "action": Self.accessAction]
         case .placeholder(let label, let symbol):
-            ["kind": "file", "appearance": "placeholder", "symbol": symbol.rawValue, "label": label]
+            ["kind": "file", "appearance": "placeholder", "layout": "fill", "symbol": symbol.rawValue, "label": label]
         case .missing(let label):
             ["kind": "missing", "label": label]
         case .error(let message, let label):

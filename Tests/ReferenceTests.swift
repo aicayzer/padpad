@@ -179,9 +179,9 @@ import UniformTypeIdentifiers
         #expect(json(.image(image), photo) == ["kind": "image", "url": "padpad-image://image/x",
                                               "mimeType": "image/png", "label": "Sunset"])
         #expect(json(.needsAccess(folder: URL(filePath: "/a")), photo)
-            == ["kind": "file", "appearance": "placeholder", "symbol": "image", "label": "Sunset", "action": "Allow Access…"])
-        #expect(json(.notImage, pdf) == ["kind": "file", "appearance": "placeholder", "symbol": "file", "label": "Report.pdf"])
-        #expect(json(.unavailable, draft) == ["kind": "file", "appearance": "placeholder", "symbol": "image", "label": "photo.png"])
+            == ["kind": "file", "appearance": "placeholder", "layout": "fill", "symbol": "image", "label": "Sunset", "action": "Allow Access…"])
+        #expect(json(.notImage, pdf) == ["kind": "file", "appearance": "placeholder", "layout": "fill", "symbol": "file", "label": "Report.pdf"])
+        #expect(json(.unavailable, draft) == ["kind": "file", "appearance": "placeholder", "layout": "fill", "symbol": "image", "label": "photo.png"])
         #expect(json(.missing, photo) == ["kind": "missing", "label": "Sunset"])
         #expect(json(.failed(remote: true), photo) == ["kind": "error", "message": "Couldn’t load this image.", "label": "Sunset"])
     }

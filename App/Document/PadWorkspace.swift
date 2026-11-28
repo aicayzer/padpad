@@ -8,6 +8,8 @@ import Observation
 final class PadWorkspace {
     let quickPad: PadDocument
     let settings: AppSettings
+    /// Folders the person let PadPad read, for images and linked notes. Shared by every document.
+    let folderAccess: PadFolderAccess
     private(set) var documents: [PadDocument] = []
     private var focusedDocument: PadDocument
     private let defaults: UserDefaults
@@ -23,6 +25,7 @@ final class PadWorkspace {
         self.defaults = defaults
         self.presentsWindows = presentsWindows
         self.presentAlert = presentAlert
+        folderAccess = PadFolderAccess(defaults: defaults)
         let pad = PadDocument(defaults: defaults, defaultFolder: defaultFolder,
                               presentsWindow: presentsWindows, noticeDuration: noticeDuration,
                               presentAlert: presentAlert)
@@ -86,6 +89,15 @@ final class PadWorkspace {
         }
     }
 
+    /// After a folder grant, shows the images and links it makes readable in every document inside that folder,
+    /// and in the document that asked.
+    func referencesBecameReadable(in folder: URL, for requester: PadDocument) {
+        for document in allDocuments {
+            let inside = document.referenceFolder.map { PadFolderAccess.contains(folder, $0) } ?? false
+            if document === requester || inside { document.markdownEditor?.refreshReferences() }
+        }
+    }
+
     func didClose(_ document: PadDocument) {
         documents.removeAll { $0 === document }
         if focusedDocument === document { focusedDocument = documents.last ?? quickPad }
@@ -140,6 +152,7 @@ final class PadWorkspace {
             if let error = login.error { resetError = error; return }
         }
         KeyboardShortcuts.reset(.pad)
+        folderAccess.reset()
         quickPad.resetQuickPadPreferences()
         settings.resetPreferences(from: NSApp.keyWindow)
         if let error = settings.activationPolicyError { resetError = error }

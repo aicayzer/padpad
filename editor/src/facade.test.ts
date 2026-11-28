@@ -399,7 +399,7 @@ describe("native bridge facade", () => {
     ["paste", "source", 86],
     ["drop", "source", 87],
   ])(
-    "refuses image %s in %s mode without an adapter and permits explicit plain text",
+    "refuses image %s in %s mode, because PadPad never adds images, and permits explicit plain text",
     async (type, mode, generation) => {
       facade.load("Keep this", generation, "image-refusal");
       if (mode === "source") facade.setEditingMode("source", generation);

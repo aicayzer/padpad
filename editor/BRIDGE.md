@@ -4,13 +4,19 @@ The app bootstrap consumes `@aicayzer/inkkit` and bundles its JavaScript and CSS
 
 The editor build copies Inkkit's license, notice and bundled dependency notices into `dist/licenses/`, together with Vite's generated notices for the host's bundled dependencies. The app build includes that directory beside `Editor/index.html` and `editor-version.json`, which records the bundled package version for diagnostic reports. Rebuild the page and notices together when updating Inkkit.
 
+## Page and errors
+
+The app serves the page from its bundle at `padpad-editor://editor/index.html` through the native `PadEditorPageSchemeHandler`, which answers that one address and refuses every other. The custom scheme gives the page a real origin and a secure context, which `crypto.randomUUID` needs, so WebKit reports script errors with their message, source and stack. A page loaded from a file URL receives each error as "Script error.". The page loads nothing else from its origin: its Content Security Policy allows only inline scripts and styles, and images from `padpad-image:` and `blob:`. The native side cancels navigation to any other address, so a dropped file never replaces the page. A restart after the page's process ends loads the same address.
+
+Native code installs the page's `error` and `unhandledrejection` listeners before the bundle runs. Each posts `{type: "error", message, source, line, column, thrown, stack}` to `host`, with the source, line and column where the browser gives them. `thrown` is false when no value was thrown, as with the browser's own warnings. `PadPageError` decides what happens. The ResizeObserver loop warning ("ResizeObserver loop completed with undelivered notifications.", or "ResizeObserver loop limit exceeded" in older wording) with nothing thrown is logged and ignored: WebKit raises it when a ResizeObserver callback resizes what it observes, such as cards laid out before the web view has a size. Every other page error is logged and disables the bridge, and the document reports the editor failure.
+
 ## Documents and snapshots
 
 The bootstrap mounts InkKit with `formats: ['md', 'rtf']`; plain text stays in the native text view. `load(source, generation, documentId, format)` and `reload(source, generation, documentId, format)` pass Markdown source, or for `rtf` the JSON text of a `RichTextDocument`. A reload in a different format is sent as a load. `snapshot(expectedGeneration)` returns the complete current document with `documentId`, `generation`, `revision`, `format`, and `dirty`: Markdown carries `text`, and RTF carries `document` as JSON text. Native validation requires the field that belongs to the loaded format. Unchanged content is a successful snapshot, and native code treats it as "keep the loaded source", so an unedited RTF file is never rewritten.
 
 RTF files are read and written natively with `InkKitRTF`: `RTFConverter.document(fromRTF:)` before loading and `RTFConverter.rtfData(from:)` on save, after the snapshot. Any `RTFConversionError` while reading keeps the file closed. `PadDocument.text` stores RTF as canonical JSON (`PadRichText`), with an empty document as empty text.
 
-`convert(format, expectedGeneration)` wraps InkKit's `convertDocument` for switches and Save As between Markdown and RTF. It returns `{format, text | document, lost}` without changing the editor; `lost` holds InkKit's `FormatLoss` entries, which native code turns into the confirmation alert. Plain text converts natively with `RichTextDocument(plainText:)` and `plainText`. Rejections return `{snapshotError, message}`. InkKit rejections return `{snapshotError, message}` instead of escaping the native JavaScript evaluation and triggering a fatal browser error. Native readiness, composition, pending operations, stale generations, and preservation rejections stop the current operation while leaving later snapshots available. Genuine script failures disable the bridge. Native save, export, close, switching, and termination must stop when retrieval fails.
+`convert(format, expectedGeneration)` wraps InkKit's `convertDocument` for switches and Save As between Markdown and RTF. It returns `{format, text | document, lost}` without changing the editor; `lost` holds InkKit's `FormatLoss` entries, which native code turns into the confirmation alert. Plain text converts natively with `RichTextDocument(plainText:)` and `plainText`. Rejections return `{snapshotError, message}`. InkKit rejections return `{snapshotError, message}` instead of escaping the native JavaScript evaluation and triggering a fatal browser error. Native readiness, composition, pending operations, stale generations, and preservation rejections stop the current operation while leaving later snapshots available. Genuine script failures disable the bridge (see Page and errors). Native save, export, close, switching, and termination must stop when retrieval fails.
 
 `changed` carries the `format`, the new `text` or RTF `document` JSON, document ID, and generation. Discard reports belonging to previous documents. Appearance and formatting changes do not reload source.
 
@@ -18,9 +24,24 @@ RTF files are read and written natively with `InkKitRTF`: `RTFConverter.document
 
 Ordinary copy exports readable text and semantic HTML. `clipboard(generation)` asynchronously captures all content; await it before replacing the pasteboard. Copy as Markdown uses a fresh snapshot. `pasteAsPlainText(text)` inserts literal text.
 
-PadPad mounts InkKit without an image adapter and preserves image syntax literally. It does not import, store, resolve, or export managed image bytes. InkKit refuses a paste or drop that would insert an image, including mixed HTML with images, inserts nothing, and reports `image-unsupported` through `events.error`; the bridge forwards it as an `editorWarning` and the native side shows the "Images aren’t supported" pill. Paste as Plain Text remains available to keep the text. InkKit does not refuse images in its Markdown source surface, which receives text only; the native TXT editor ignores graphics. Neither shows the pill.
+PadPad shows images view-only and never imports one, so InkKit is mounted with a `files` adapter and without an `images` adapter. InkKit refuses a paste that would insert an image, including mixed HTML with images, inserts nothing, and reports `image-unsupported` through `events.error`. The `files` adapter sets `imageDrops: 'refuse'`, so InkKit refuses a dropped image file the same way. Other drops are unchanged. The bridge forwards the warning as an `editorWarning`, and the native side shows the "PadPad can’t add images." pill. Paste as Plain Text remains available to keep the text. The native TXT editor ignores graphics without the pill.
 
-Authored Markdown image references remain literal source. `writeClipboard` receives readable text and semantic HTML only; the native `PadClipboardContents` writer supplies those representations. Scoped requests receive `clipboardResponse` acknowledgments after a successful native write; stale requests and write failures reject the operation. TXT editing remains in the native text editor.
+`writeClipboard` receives readable text and semantic HTML only, with images embedded as `data:` URLs from the file adapter's export; the native `PadClipboardContents` writer supplies those representations. Scoped requests receive `clipboardResponse` acknowledgments after a successful native write; stale requests and write failures reject the operation. TXT editing remains in the native text editor.
+
+## Images, embeds and wiki links
+
+The page never reaches the network or the disk. Its Content Security Policy allows images only from the `padpad-image` scheme, which the native `PadImageSchemeHandler` serves from the editor's cache, and from `blob:`, which InkKit uses to decode images for clipboard and print output.
+
+The `files` adapter asks native code through the `references` message handler, a `WKScriptMessageHandlerWithReply` in the page world. Each request carries `action`, `kind` (`path` or `wiki`), `target`, `label` (or null), `documentId` and `generation`; native code refuses a request for another document with `stale-document`.
+
+- `resolve` answers with a `FilePresentation`: `image` with a `padpad-image://image/<token>` URL and its MIME type, a `file` placeholder (`symbol` `image` or `file`, and `action` "Allow Access…" when PadPad needs folder access), `missing`, or `error` with a short message. InkKit validates the answer.
+- `export` answers with `bytes` (Base64), `mimeType` and `filename` for copy and print, or rejects with `image-unavailable`.
+
+`FileAdapter.placeholderAction`, called by a placeholder's Allow Access button, posts `allowFileAccess` with the same fields. The adapter sets no `open`, so cards have no Open button, and `imageDrops: 'refuse'`, so InkKit refuses a dropped image file as it refuses a pasted one, reporting `image-unsupported`. `WikiLinkAdapter.open` posts `openWikiLink` with `target`, `documentId` and `generation`; `target` is empty for a heading in the same note. The bootstrap supplies no `WikiLinkAdapter.resolve` or `suggest`, so every wiki link is drawn as present and typing `[[` offers no names.
+
+`refreshReferences(generation)` resolves every wiki link and embed again, after a folder grant or when a draft gets a folder. It returns `false` for a stale generation instead of reporting an error.
+
+A card that can't be shown says so in place with InkKit's Retry button, so the native side records `file-unavailable` warnings in diagnostics without showing a pill.
 
 ## Verification
 
@@ -36,7 +57,7 @@ Links use InkKit's policy. `normalizeLink(input)` wraps `normalizeLinkAddress` f
 
 RTF documents have no source mode, and their command state reports headings, quotes and code blocks as unavailable and the alignment commands as available; the Aa menu follows it. The host keymap binds underline to Mod-u in both formats.
 
-Print first captures current source, then awaits the scoped `printableSnapshot`, for Markdown and RTF alike. Its complete HTML includes print CSS and frozen inline image assets. A separate WebKit view waits for fonts and image decoding before presenting the native print panel, including macOS PDF options. Safe fallback warnings appear in the printable content. Snapshot, asset, rendering, and stale document failures stop printing and retain writing.
+Print first captures current source, then awaits the scoped `printableSnapshot`, for Markdown and RTF alike. Its complete HTML includes print CSS and frozen inline image assets, which InkKit takes from the file adapter's export. A separate WebKit view waits for fonts and image decoding before presenting the native print panel, including macOS PDF options. Safe fallback warnings appear in the printable content. Snapshot, asset, rendering, and stale document failures stop printing and retain writing.
 
 ## Local diagnostics
 

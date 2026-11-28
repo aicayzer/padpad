@@ -11,6 +11,7 @@ A small place for text, Markdown, and RTF on your Mac. Keep a quick pad close at
 - Capture a thought, paste something, or tidy up text in the quick pad.
 - Edit individual Markdown, plain-text, and RTF files without a note library.
 - Write formatted Markdown with headings, lists, links, quotes, and code, or edit its source from Format.
+- See the images in your Markdown files and open the notes their wiki links name. PadPad shows images but never adds them.
 - Edit RTF documents with bold, italic, underline, links, lists, tables, and alignment. PadPad doesn't open RTF documents with pictures or other content it can't keep.
 - Find and replace text in every document.
 - Save, rename, share, or copy your writing. Use File > Print to print or save a PDF.

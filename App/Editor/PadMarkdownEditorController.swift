@@ -1,6 +1,7 @@
 import AppKit
 import InkKitRTF
 import Observation
+import os
 import WebKit
 
 enum PadMarkdownFormatCommand: String {
@@ -64,6 +65,10 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
     var onChanged: (String, UUID) -> Void = { _, _ in }
     var onError: (any Error) -> Void = { _ in }
     var onFeedback: (PadMarkdownEditorFeedback, UUID) -> Void = { _, _ in }
+    /// The person opened a wiki link, by its target, which is empty for a heading in the same note.
+    var onOpenWikiLink: (String) -> Void = { _ in }
+    /// The person pressed a file card's Open button or a placeholder's button.
+    var onAllowFileAccess: (PadFileReference) -> Void = { _ in }
     var onReady: () -> Void = {}
     /// The page restarted after its process ended; the owner loads its latest text again.
     var onRestarted: () -> Void = {}
@@ -79,7 +84,8 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
 
     @ObservationIgnored var clipboardWriter: (PadClipboardContents) throws -> Void = { try $0.write(to: .general) }
     @ObservationIgnored let webView: WKWebView
-    @ObservationIgnored private var editorURL: URL?
+    /// The images this editor shows, kept until the document reloads or closes.
+    @ObservationIgnored let references: PadEditorReferences
     @ObservationIgnored private var pageReady = false
     @ObservationIgnored private var readingWidth: Double?
     @ObservationIgnored private var generation = 0
@@ -95,6 +101,7 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
     @ObservationIgnored private var hasFocusedDocument = false
     @ObservationIgnored private var restarts: [ContinuousClock.Instant] = []
     private static let restartLimit = 3
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PadPad", category: "editor")
 
     var ownsFirstResponder: Bool {
         guard let responder = webView.window?.firstResponder else { return false }
@@ -156,6 +163,14 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.isElementFullscreenEnabled = false
+        let references = PadEditorReferences()
+        configuration.setURLSchemeHandler(PadImageSchemeHandler(references: references), forURLScheme: PadEditorReferences.scheme)
+        let pageDirectory = PadEditorPage.bundledDirectory
+        if let pageDirectory {
+            configuration.setURLSchemeHandler(PadEditorPageSchemeHandler(directory: pageDirectory),
+                                              forURLScheme: PadEditorPage.scheme)
+        }
+        self.references = references
         webView = PadMarkdownWebView(frame: .zero, configuration: configuration)
         super.init()
         inputBuffer.onInput = { [weak self] in
@@ -166,12 +181,18 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         }
         (webView as? PadMarkdownWebView)?.onAttach = { [weak self] in self?.onReady() }
         configuration.userContentController.add(PadMarkdownMessageProxy(target: self), name: "host")
+        configuration.userContentController.addScriptMessageHandler(PadReferenceMessageProxy(target: self),
+                                                                    contentWorld: .page, name: "references")
+        // Installed before the page's own scripts, so an error while the bundle starts is reported too.
         configuration.userContentController.addUserScript(WKUserScript(source: """
             window.addEventListener('error', event => {
-              webkit.messageHandlers.host.postMessage({type:'error', message:String(event.message)})
+              webkit.messageHandlers.host.postMessage({type: 'error', message: String(event.message),
+                source: String(event.filename || ''), line: event.lineno || 0, column: event.colno || 0,
+                thrown: event.error != null, stack: event.error?.stack == null ? null : String(event.error.stack)})
             });
             window.addEventListener('unhandledrejection', event => {
-              webkit.messageHandlers.host.postMessage({type:'error', message:String(event.reason)})
+              webkit.messageHandlers.host.postMessage({type: 'error', message: String(event.reason), thrown: true,
+                stack: event.reason?.stack == null ? null : String(event.reason.stack)})
             });
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView.navigationDelegate = self
@@ -181,12 +202,11 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         #if DEBUG
         webView.isInspectable = true
         #endif
-        guard let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Editor") else {
+        guard pageDirectory != nil else {
             failure = PadMarkdownEditorError.unavailable
             return
         }
-        editorURL = url
-        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        webView.load(URLRequest(url: PadEditorPage.url))
     }
 
     /// Loads Markdown source, or the stored JSON of an RTF document (see `PadRichText`).
@@ -203,6 +223,7 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         generation += 1
         diagnostics?.record(.load, scope: diagnosticScope, format: format, generation: generation)
         self.documentID = documentID
+        references.clear()
         activeMarks = []
         canUndo = false
         canRedo = false
@@ -503,6 +524,12 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         call("setEditingMode", json(mode), json(generation))
     }
 
+    /// Shows wiki links and embeds again after something they point to changed, such as a folder grant.
+    func refreshReferences() {
+        guard isReady else { return }
+        call("refreshReferences", json(generation))
+    }
+
     func undo() { guard canUndo else { return }; call("undo", json(generation)) }
     func redo() { guard canRedo else { return }; call("redo", json(generation)) }
     func find(direction: Int = 0) {
@@ -699,6 +726,16 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
             NSWorkspace.shared.open(url)
         case "requestLink":
             presentLink()
+        case "openWikiLink":
+            guard message["generation"] as? Int == generation,
+                  message["documentId"] as? String == documentID?.uuidString,
+                  let target = message["target"] as? String else { return }
+            onOpenWikiLink(target)
+        case "allowFileAccess":
+            guard message["generation"] as? Int == generation,
+                  message["documentId"] as? String == documentID?.uuidString,
+                  let reference = PadFileReference(message) else { return }
+            onAllowFileAccess(reference)
         case "writeClipboard":
             guard let requestID = message["requestId"] as? String else { return }
             var response: [String: String] = [:]
@@ -724,10 +761,42 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
             diagnostics?.record(.refusal, scope: diagnosticScope, format: documentFormat, generation: generation,
                                 code: code, reason: message["reason"] as? String)
             diagnostics?.captureIncident(from: self)
+            // A file card that couldn't be shown says so in place, with its own Retry button.
+            guard code != "file-unavailable" else { return }
             showFeedback(PadMarkdownEditorFeedback(code: code, source: source))
         case "error":
-            report(PadMarkdownEditorError.script(message["message"] as? String ?? "Unknown error"))
+            let error = PadPageError(message)
+            guard !error.isHarmless else {
+                Self.logger.notice("Ignored a harmless editor page warning: \(error.message, privacy: .public)")
+                return
+            }
+            Self.logger.error("""
+                Editor page error: \(error.message) at \(error.source):\(error.line):\(error.column) \(error.stack ?? "")
+                """)
+            report(PadMarkdownEditorError.script(error.message))
         default: break
+        }
+    }
+
+    /// Answers the page's file requests: how to show a reference, and the bytes copy and print need.
+    /// A request from a document that has since been replaced is refused.
+    fileprivate func answer(_ body: Any) async -> (Any?, String?) {
+        guard let message = body as? [String: Any], let action = message["action"] as? String,
+              let reference = PadFileReference(message) else { return (nil, "invalid-argument") }
+        let expectedGeneration = generation
+        guard message["generation"] as? Int == expectedGeneration,
+              message["documentId"] as? String == documentID?.uuidString else { return (nil, "stale-document") }
+        switch action {
+        case "resolve":
+            let presentation = await references.presentation(for: reference)
+            guard generation == expectedGeneration else { return (nil, "stale-document") }
+            return (presentation.json, nil)
+        case "export":
+            guard let image = try? await references.portableImage(for: reference) else { return (nil, "image-unavailable") }
+            guard generation == expectedGeneration else { return (nil, "stale-document") }
+            return (["bytes": image.data.base64EncodedString(), "mimeType": image.mimeType, "filename": image.filename], nil)
+        default:
+            return (nil, "invalid-argument")
         }
     }
 
@@ -756,10 +825,25 @@ private final class PadMarkdownMessageProxy: NSObject, WKScriptMessageHandler {
     }
 }
 
+@MainActor
+private final class PadReferenceMessageProxy: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: PadMarkdownEditorController?
+    init(target: PadMarkdownEditorController) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        guard message.frameInfo.isMainFrame, let target else { replyHandler(nil, "unavailable"); return }
+        let body = message.body
+        Task { @MainActor in
+            let (value, error) = await target.answer(body)
+            replyHandler(value, error)
+        }
+    }
+}
+
 extension PadMarkdownEditorController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(action.request.url == editorURL ? .allow : .cancel)
+        decisionHandler(action.request.url == PadEditorPage.url ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { report(error) }
@@ -784,13 +868,13 @@ extension PadMarkdownEditorController: WKNavigationDelegate {
         diagnostics?.record(.ended, scope: diagnosticScope, format: documentFormat, generation: generation)
         let now = ContinuousClock.now
         restarts = restarts.filter { now - $0 < .seconds(60) } + [now]
-        guard restarts.count <= Self.restartLimit, let editorURL else {
+        guard restarts.count <= Self.restartLimit, PadEditorPage.bundledDirectory != nil else {
             hasEnded = true
             report(PadMarkdownEditorError.unavailable)
             return
         }
         failure = nil
-        webView.loadFileURL(editorURL, allowingReadAccessTo: editorURL.deletingLastPathComponent())
+        webView.load(URLRequest(url: PadEditorPage.url))
         onRestarted()
     }
 }

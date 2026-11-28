@@ -5,6 +5,12 @@ import Testing
 
 @MainActor
 @Suite struct PadTests {
+    /// Waits for a timer-driven change without assuming how soon a busy main actor runs it.
+    private func eventually(_ condition: () -> Bool) async throws -> Bool {
+        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        return condition()
+    }
+
     private func fixture(
         defaults suppliedDefaults: UserDefaults? = nil,
         format: PadFormat? = .txt,
@@ -95,8 +101,7 @@ import Testing
         files.text = "draft"
         files.save()
         #expect(files.notice == "Saved")
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(files.notice == nil)
+        #expect(try await eventually { files.notice == nil })
         #expect(!files.rename(to: "../invalid"))
         try await Task.sleep(for: .milliseconds(100))
         #expect(files.error == PadError.invalidName.message())
@@ -279,8 +284,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(100))
         #expect(files.notice == "Saved")
         files.holdNotice(false)
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(files.notice == nil)
+        #expect(try await eventually { files.notice == nil })
         #expect(!files.noticeRevealsFile)
     }
 

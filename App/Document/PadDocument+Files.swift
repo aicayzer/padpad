@@ -268,6 +268,8 @@ extension PadDocument {
                 baseline = bytes
                 savedText = text
                 documentScope = folder.startAccessingSecurityScopedResource() ? folder : nil
+                // Relative images now have a folder to resolve against.
+                markdownEditor?.refreshReferences()
                 if copyingPath || drafts.copiesPathOnSave {
                     copyPath(destination.path)
                     announceFile("Saved. Path copied.")
@@ -361,6 +363,9 @@ extension PadDocument {
                 reloadEditor()
                 show()
                 panel?.resumeEditor()
+            } else {
+                // Relative images now resolve against the new folder.
+                markdownEditor?.refreshReferences()
             }
             if let number = suggestion.number, destination.lastPathComponent == suggestion.name {
                 drafts.advanceGeneratedNumber(after: number, on: currentDate())
@@ -495,6 +500,7 @@ extension PadDocument {
         }
         isActive = false
         markdownEditor?.allowsFocus = false
+        markdownEditor?.references.clear()
         panel?.finishClosing()
         panel = nil
         documentScope?.stopAccessingSecurityScopedResource()

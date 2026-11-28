@@ -6,11 +6,15 @@ import {
   type DocumentInput,
   type DiagnosticReport,
   type DocumentSnapshot,
+  type FileAdapter,
+  type FilePresentation,
+  type FileReference,
   type FormatCommand,
   type FindSession,
   type FormatOptions,
   type KeyInput,
   type TableCommand,
+  type WikiLinkAdapter,
   canOpenLink,
   normalizeLinkAddress,
 } from "@aicayzer/inkkit";
@@ -126,6 +130,84 @@ function writeClipboard(output: ClipboardOutput): Promise<void> {
     });
   });
 }
+// PadPad shows images and wiki links, and never adds images. Native code finds and reads files, fetches remote
+// images and serves them through its own scheme, so the page never reaches the network or the disk.
+type ReferenceContext = { documentId: string; generation: number };
+async function askNative(
+  message: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const handler = (
+    window as unknown as {
+      webkit?: {
+        messageHandlers?: {
+          references?: { postMessage(message: unknown): Promise<unknown> };
+        };
+      };
+    }
+  ).webkit?.messageHandlers?.references;
+  if (!handler) throw new Error("The file bridge is unavailable");
+  const answer = await handler.postMessage(message);
+  if (typeof answer !== "object" || answer === null)
+    throw new Error("The file bridge sent no answer");
+  return answer as Record<string, unknown>;
+}
+function fileRequest(reference: FileReference, context: ReferenceContext) {
+  return {
+    kind: reference.kind,
+    target: reference.target,
+    label: reference.label ?? null,
+    documentId: context.documentId,
+    generation: context.generation,
+  };
+}
+function fromBase64(text: string): Uint8Array {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++)
+    bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+// InkKit checks every presentation, so native answers pass through as they are.
+const files: FileAdapter = {
+  async resolve(reference, context) {
+    const answer = await askNative({
+      action: "resolve",
+      ...fileRequest(reference, context),
+    });
+    return answer as unknown as FilePresentation;
+  },
+  async exportImage(reference, context) {
+    const answer = await askNative({
+      action: "export",
+      ...fileRequest(reference, context),
+    });
+    if (typeof answer.bytes !== "string" || typeof answer.mimeType !== "string")
+      throw new Error("The image has no bytes");
+    return {
+      bytes: fromBase64(answer.bytes),
+      mimeType: answer.mimeType,
+      ...(typeof answer.filename === "string" && answer.filename
+        ? { filename: answer.filename }
+        : {}),
+    };
+  },
+  // A placeholder's Allow Access button. Cards have no Open button.
+  placeholderAction(reference, context) {
+    post({ type: "allowFileAccess", ...fileRequest(reference, context) });
+  },
+  // PadPad never adds images, so a dropped image file is refused as a pasted one is.
+  imageDrops: "refuse",
+};
+const wikiLinks: WikiLinkAdapter = {
+  open(reference, context) {
+    post({
+      type: "openWikiLink",
+      target: reference.target,
+      documentId: context.documentId,
+      generation: context.generation,
+    });
+  },
+};
 const editor = await InkKitEditor.mount(
   root,
   {
@@ -169,7 +251,13 @@ const editor = await InkKitEditor.mount(
     },
     clipboard: writeClipboard,
   },
-  { formats, textInput: { smartPunctuation: false } },
+  {
+    formats,
+    textInput: { smartPunctuation: false },
+    display: { frontMatter: "properties" },
+    files,
+    wikiLinks,
+  },
 );
 finder = editor.findSession((state) => post({ type: "searchState", ...state }));
 diagnosticsReader = () => editor.diagnosticReport();
@@ -268,6 +356,16 @@ const facade = {
     warnIfDegraded(output);
     return output;
   },
+  // Shows every wiki link and embed again, such as after a folder grant. A stale request changes nothing.
+  refreshReferences(expected: number) {
+    try {
+      editor.refreshReferences(undefined, expected);
+      return true;
+    } catch (error) {
+      if (error instanceof InkKitError) return false;
+      throw error;
+    }
+  },
   setEditingMode: (mode: "source" | "formatted", expected: number) =>
     guardedCommand(() => editor.setEditingMode(mode, expected)),
   undo: (expected: number) => guardedCommand(() => editor.undo(expected)),
@@ -361,10 +459,5 @@ window.addEventListener("keydown", (event) => {
     post({ type: "requestLink" });
   }
 });
-window.addEventListener("error", (event) =>
-  post({ type: "error", message: event.message }),
-);
-window.addEventListener("unhandledrejection", (event) =>
-  post({ type: "error", message: String(event.reason) }),
-);
+// The native host installs the page's error listeners before this bundle runs (`PadMarkdownEditorController`).
 post({ type: "ready" });

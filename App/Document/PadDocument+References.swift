@@ -15,9 +15,9 @@ extension PadDocument {
             guard let self else { return }
             Task { await self.openWikiLink(target) }
         }
-        editor.onOpenFile = { [weak self] reference in
+        editor.onAllowFileAccess = { [weak self] reference in
             guard let self else { return }
-            Task { await self.openFileReference(reference) }
+            Task { await self.allowAccess(to: reference) }
         }
     }
 
@@ -56,26 +56,13 @@ extension PadDocument {
         return await Task.detached { finder.find(query, in: folder, within: root) }.value
     }
 
-    /// A file card's Open button, or a placeholder's Allow Access button. A local image PadPad can't read asks for
-    /// its folder; a missing one says so; anything else opens in the app that handles it.
-    func openFileReference(_ reference: PadFileReference) async {
+    /// A placeholder's Allow Access button: asks for the folder of a local image PadPad can't read. If the image
+    /// became readable or went away meanwhile, there is nothing to ask.
+    func allowAccess(to reference: PadFileReference) async {
         guard let editor = markdownEditor else { return }
-        let location = PadReferenceLocation(reference, folder: referenceFolder)
-        switch location {
-        case .unavailable: return
-        case .remote(let url): NSWorkspace.shared.open(url); return
-        case .file, .named: break
-        }
         let (folder, root) = editor.references.context()
-        switch await editor.references.resolver.load(reference, folder: folder, root: root) {
-        case .needsAccess(let folder):
+        if case .needsAccess(let folder) = await editor.references.resolver.load(reference, folder: folder, root: root) {
             await requestFolderAccess(for: folder)
-        case .missing:
-            report(PadReferenceError.fileNotFound(reference.fileName), during: .reference)
-        case .image, .notImage, .tooLarge, .failed:
-            if case .file(let file) = location { NSWorkspace.shared.open(file) }
-        case .unavailable:
-            break
         }
     }
 

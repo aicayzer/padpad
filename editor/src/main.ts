@@ -191,10 +191,12 @@ const files: FileAdapter = {
         : {}),
     };
   },
-  // A placeholder's Allow Access button and a card's Open button.
-  open(reference, context) {
-    post({ type: "openFile", ...fileRequest(reference, context) });
+  // A placeholder's Allow Access button. Cards have no Open button.
+  placeholderAction(reference, context) {
+    post({ type: "allowFileAccess", ...fileRequest(reference, context) });
   },
+  // PadPad never adds images, so a dropped image file is refused as a pasted one is.
+  imageDrops: "refuse",
 };
 const wikiLinks: WikiLinkAdapter = {
   open(reference, context) {
@@ -206,30 +208,6 @@ const wikiLinks: WikiLinkAdapter = {
     });
   },
 };
-// InkKit leaves dropped image files to a host with a file adapter. PadPad never adds images, so it refuses them as
-// InkKit refuses them for a host without one: the document stays as it is, and the person is told.
-const imageName = /\.(png|jpe?g|gif|webp|avif|bmp|tiff?|heic|heif|svg)$/i;
-root.addEventListener(
-  "drop",
-  (event) => {
-    const data = event.dataTransfer;
-    if (!data || data.getData("text/html")) return;
-    const images = Array.from(data.files ?? []).filter(
-      (file) => file.type.startsWith("image/") || imageName.test(file.name),
-    );
-    if (!images.length) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (documentContext)
-      post({
-        type: "editorWarning",
-        code: "image-unsupported",
-        source: "edit",
-        ...documentContext,
-      });
-  },
-  true,
-);
 const editor = await InkKitEditor.mount(
   root,
   {
@@ -273,7 +251,13 @@ const editor = await InkKitEditor.mount(
     },
     clipboard: writeClipboard,
   },
-  { formats, textInput: { smartPunctuation: false }, files, wikiLinks },
+  {
+    formats,
+    textInput: { smartPunctuation: false },
+    display: { frontMatter: "properties" },
+    files,
+    wikiLinks,
+  },
 );
 finder = editor.findSession((state) => post({ type: "searchState", ...state }));
 diagnosticsReader = () => editor.diagnosticReport();

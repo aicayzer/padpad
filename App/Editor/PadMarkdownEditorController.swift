@@ -68,7 +68,7 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
     /// The person opened a wiki link, by its target, which is empty for a heading in the same note.
     var onOpenWikiLink: (String) -> Void = { _ in }
     /// The person pressed a file card's Open button or a placeholder's button.
-    var onOpenFile: (PadFileReference) -> Void = { _ in }
+    var onAllowFileAccess: (PadFileReference) -> Void = { _ in }
     var onReady: () -> Void = {}
     /// The page restarted after its process ended; the owner loads its latest text again.
     var onRestarted: () -> Void = {}
@@ -731,11 +731,11 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
                   message["documentId"] as? String == documentID?.uuidString,
                   let target = message["target"] as? String else { return }
             onOpenWikiLink(target)
-        case "openFile":
+        case "allowFileAccess":
             guard message["generation"] as? Int == generation,
                   message["documentId"] as? String == documentID?.uuidString,
                   let reference = PadFileReference(message) else { return }
-            onOpenFile(reference)
+            onAllowFileAccess(reference)
         case "writeClipboard":
             guard let requestID = message["requestId"] as? String else { return }
             var response: [String: String] = [:]

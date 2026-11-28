@@ -295,7 +295,6 @@ extension PadMarkdownEditorFeedback {
 /// Why PadPad couldn't follow a wiki link or show a file a document refers to.
 enum PadReferenceError: Error, Equatable {
     case noteNotFound(String)
-    case fileNotFound(String)
     /// A draft has no folder to look in.
     case unsavedDraft
     /// The folder the person chose couldn't be remembered.
@@ -305,8 +304,6 @@ enum PadReferenceError: Error, Equatable {
         switch self {
         case .noteNotFound(let name):
             PadMessage(text: "Couldn’t find “\(name)”.", hint: "PadPad looks in this file’s folder and the folders inside it.")
-        case .fileNotFound(let name):
-            PadMessage(text: "Couldn’t find “\(name)”.")
         case .unsavedDraft:
             PadMessage(text: "Save this draft to open linked notes.")
         case .folderUnavailable:

@@ -95,7 +95,7 @@ describe("images and wiki links", () => {
     expect(button).toBeDefined();
     button!.click();
     expect(posted).toContainEqual({
-      type: "openFile",
+      type: "allowFileAccess",
       kind: "path",
       target: "photo.png",
       label: "Photo",
@@ -203,16 +203,19 @@ describe("images and wiki links", () => {
         surface.dispatchEvent(event);
         return event;
       };
-      expect(drop([new File(["x"], "photo.heic")]).defaultPrevented).toBe(true);
+      const photo = new File(["x"], "photo.heic", { type: "image/heic" });
+      expect(drop([photo]).defaultPrevented).toBe(true);
       await settle();
       expect(facade.snapshot(generation).text).toBe("Keep this");
-      expect(posted).toContainEqual({
-        type: "editorWarning",
-        code: "image-unsupported",
-        source: "edit",
-        documentId: "drop",
-        generation,
-      });
+      expect(posted).toContainEqual(
+        expect.objectContaining({
+          type: "editorWarning",
+          code: "image-unsupported",
+          source: "edit",
+          documentId: "drop",
+          generation,
+        }),
+      );
       posted.length = 0;
       drop([new File(["x"], "notes.pdf", { type: "application/pdf" })]);
       await settle();

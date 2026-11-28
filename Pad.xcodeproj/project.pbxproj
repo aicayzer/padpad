@@ -41,6 +41,7 @@
 		52C93C566913D64AD4B6F467 /* OpensWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = E538FE74AA4DB07FF073916E /* OpensWindows.swift */; };
 		553AC9BB200391C29397920A /* PadDocument+References.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCF05F309D85ADC36A1C8F27 /* PadDocument+References.swift */; };
 		56B2968316BB77C15DB0AC99 /* OverlaySearchField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37EF93D16D030F218B3225EE /* OverlaySearchField.swift */; };
+		5D8EDBF9DC755BCCCBE5BBFD /* PadEditorPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D944C43226CCBA67544A1C7E /* PadEditorPage.swift */; };
 		608007935802B0EF7130BC31 /* TestIdentityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C69E162ECC26CD753BECA3D2 /* TestIdentityUITests.swift */; };
 		61711F42020CAB18A7554B97 /* OnboardingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAE79ABF7E75FFB0C920CAE5 /* OnboardingUITests.swift */; };
 		638B9D6E74B587978BFA2C8F /* DiagnosticTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87C6511CC1BB791495B7E0DE /* DiagnosticTests.swift */; };
@@ -79,6 +80,7 @@
 		C2D3C0F1178FE34A3971584B /* PadFileWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EDC0F42499E11CD100AE7CC /* PadFileWindow.swift */; };
 		C3D25C2DE6A2FC6208665816 /* PadUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A999B97A56ADD25994D11B77 /* PadUITests.swift */; };
 		C53F5B43A8E926B392C18919 /* MarkdownBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11BECEC51394BCF6B42FC781 /* MarkdownBridgeTests.swift */; };
+		C7A2C22B40A525FDA4FA7261 /* EditorPageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44FA1ED9DB72A745BFF53AEF /* EditorPageTests.swift */; };
 		C980544E0E67764AAD719528 /* textutil-html.json in Resources */ = {isa = PBXBuildFile; fileRef = 3CFDBEF495D82607FCC949BB /* textutil-html.json */; };
 		CA8127CCE4527D011AE2265C /* SettingsEditingDismissal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 862FD4BCEA3FD573B9CCC820 /* SettingsEditingDismissal.swift */; };
 		CB590659BD3738417238C9AA /* FormatSwitchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CB11A6F21BAFD1B9394BB9A /* FormatSwitchTests.swift */; };
@@ -158,6 +160,7 @@
 		40519155930D15A1744BAE17 /* textedit-lists.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "textedit-lists.json"; sourceTree = "<group>"; };
 		42C4FCF723A84DEF6513C987 /* MessageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageTests.swift; sourceTree = "<group>"; };
 		43CC20734F532EAB9B551CD8 /* textedit-layout.rtf */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; path = "textedit-layout.rtf"; sourceTree = "<group>"; };
+		44FA1ED9DB72A745BFF53AEF /* EditorPageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorPageTests.swift; sourceTree = "<group>"; };
 		4524F3222B1D4BECECC27619 /* PadDocument+Format.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PadDocument+Format.swift"; sourceTree = "<group>"; };
 		49911DB95E3D6EA38BE56605 /* EditingShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditingShortcuts.swift; sourceTree = "<group>"; };
 		4AB324705E8A3793DB9878DE /* ToolbarRefinementUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolbarRefinementUITests.swift; sourceTree = "<group>"; };
@@ -209,6 +212,7 @@
 		D29DE027E9BEA8DA0D0784A8 /* PadWindowInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadWindowInput.swift; sourceTree = "<group>"; };
 		D83AD23D70FA1A8A8F61AB76 /* ReferenceBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReferenceBridgeTests.swift; sourceTree = "<group>"; };
 		D843D996E9C2857B0E6072A1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		D944C43226CCBA67544A1C7E /* PadEditorPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadEditorPage.swift; sourceTree = "<group>"; };
 		DB3253C726F81CFFFEAA0D8B /* WindowReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowReader.swift; sourceTree = "<group>"; };
 		DD48B4B123B65A0DFCAD4B8D /* Pad.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pad.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E1D4F8125561D81326487221 /* PadApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadApp.swift; sourceTree = "<group>"; };
@@ -341,6 +345,7 @@
 				F130D4E74E9170781D810291 /* MarkdownInputBuffer.swift */,
 				37EF93D16D030F218B3225EE /* OverlaySearchField.swift */,
 				A3933218709177C31EC002EB /* PadDiagnostics.swift */,
+				D944C43226CCBA67544A1C7E /* PadEditorPage.swift */,
 				BB9E3B8A7284CAE6B9A2B2EA /* PadEditorReferences.swift */,
 				A2D0C4EED67E39E80A31F86B /* PadMarkdownEditorController.swift */,
 				2270747D70C4E1146AEDFBCF /* PadMarkdownEditorView.swift */,
@@ -382,6 +387,7 @@
 				87C6511CC1BB791495B7E0DE /* DiagnosticTests.swift */,
 				B89C30E859A54BC39F6D3B16 /* DocumentTests.swift */,
 				7A5022E10846FC0482266233 /* EditingShortcutTests.swift */,
+				44FA1ED9DB72A745BFF53AEF /* EditorPageTests.swift */,
 				A2694A6E13E03EDC77FA2FD0 /* FilenameInputTests.swift */,
 				BA792584AF84059A2B6EDBA4 /* FilenameTests.swift */,
 				9CB11A6F21BAFD1B9394BB9A /* FormatSwitchTests.swift */,
@@ -637,6 +643,7 @@
 				553AC9BB200391C29397920A /* PadDocument+References.swift in Sources */,
 				D56D42DE1FB158F6514486C4 /* PadDocument.swift in Sources */,
 				EE5CBC1A8B5C51194E972524 /* PadDraftSettings.swift in Sources */,
+				5D8EDBF9DC755BCCCBE5BBFD /* PadEditorPage.swift in Sources */,
 				DC544EA636853211F8EC86CC /* PadEditorReferences.swift in Sources */,
 				C2D3C0F1178FE34A3971584B /* PadFileWindow.swift in Sources */,
 				08C4CCDBFAEBCEA878B7136A /* PadFilename.swift in Sources */,
@@ -672,6 +679,7 @@
 				638B9D6E74B587978BFA2C8F /* DiagnosticTests.swift in Sources */,
 				269569C2B306932754F49196 /* DocumentTests.swift in Sources */,
 				BA1EC19F6B9F64C9F2D9D824 /* EditingShortcutTests.swift in Sources */,
+				C7A2C22B40A525FDA4FA7261 /* EditorPageTests.swift in Sources */,
 				4AA5982F109490D3B74FBED0 /* FilenameInputTests.swift in Sources */,
 				88BD1FD4C14239700DDF38BF /* FilenameTests.swift in Sources */,
 				CB590659BD3738417238C9AA /* FormatSwitchTests.swift in Sources */,

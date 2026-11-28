@@ -85,7 +85,6 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
     @ObservationIgnored let webView: WKWebView
     /// The images this editor shows, kept until the document reloads or closes.
     @ObservationIgnored let references: PadEditorReferences
-    @ObservationIgnored private var editorURL: URL?
     @ObservationIgnored private var pageReady = false
     @ObservationIgnored private var readingWidth: Double?
     @ObservationIgnored private var generation = 0
@@ -164,6 +163,11 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         configuration.preferences.isElementFullscreenEnabled = false
         let references = PadEditorReferences()
         configuration.setURLSchemeHandler(PadImageSchemeHandler(references: references), forURLScheme: PadEditorReferences.scheme)
+        let pageDirectory = PadEditorPage.bundledDirectory
+        if let pageDirectory {
+            configuration.setURLSchemeHandler(PadEditorPageSchemeHandler(directory: pageDirectory),
+                                              forURLScheme: PadEditorPage.scheme)
+        }
         self.references = references
         webView = PadMarkdownWebView(frame: .zero, configuration: configuration)
         super.init()
@@ -192,12 +196,11 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         #if DEBUG
         webView.isInspectable = true
         #endif
-        guard let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Editor") else {
+        guard pageDirectory != nil else {
             failure = PadMarkdownEditorError.unavailable
             return
         }
-        editorURL = url
-        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        webView.load(URLRequest(url: PadEditorPage.url))
     }
 
     /// Loads Markdown source, or the stored JSON of an RTF document (see `PadRichText`).
@@ -826,7 +829,7 @@ private final class PadReferenceMessageProxy: NSObject, WKScriptMessageHandlerWi
 extension PadMarkdownEditorController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(action.request.url == editorURL ? .allow : .cancel)
+        decisionHandler(action.request.url == PadEditorPage.url ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { report(error) }
@@ -851,13 +854,13 @@ extension PadMarkdownEditorController: WKNavigationDelegate {
         diagnostics?.record(.ended, scope: diagnosticScope, format: documentFormat, generation: generation)
         let now = ContinuousClock.now
         restarts = restarts.filter { now - $0 < .seconds(60) } + [now]
-        guard restarts.count <= Self.restartLimit, let editorURL else {
+        guard restarts.count <= Self.restartLimit, PadEditorPage.bundledDirectory != nil else {
             hasEnded = true
             report(PadMarkdownEditorError.unavailable)
             return
         }
         failure = nil
-        webView.loadFileURL(editorURL, allowingReadAccessTo: editorURL.deletingLastPathComponent())
+        webView.load(URLRequest(url: PadEditorPage.url))
         onRestarted()
     }
 }

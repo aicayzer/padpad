@@ -4,6 +4,10 @@ The app bootstrap consumes `@aicayzer/inkkit` and bundles its JavaScript and CSS
 
 The editor build copies Inkkit's license, notice and bundled dependency notices into `dist/licenses/`, together with Vite's generated notices for the host's bundled dependencies. The app build includes that directory beside `Editor/index.html` and `editor-version.json`, which records the bundled package version for diagnostic reports. Rebuild the page and notices together when updating Inkkit.
 
+## Page and errors
+
+The app serves the page from its bundle at `padpad-editor://editor/index.html` through the native `PadEditorPageSchemeHandler`, which answers that one address and refuses every other. The custom scheme gives the page a real origin and a secure context, which `crypto.randomUUID` needs, so WebKit reports script errors with their message, source and stack. A page loaded from a file URL receives each error as "Script error.". The page loads nothing else from its origin: its Content Security Policy allows only inline scripts and styles, and images from `padpad-image:` and `blob:`. The native side cancels navigation to any other address, so a dropped file never replaces the page. A restart after the page's process ends loads the same address.
+
 ## Documents and snapshots
 
 The bootstrap mounts InkKit with `formats: ['md', 'rtf']`; plain text stays in the native text view. `load(source, generation, documentId, format)` and `reload(source, generation, documentId, format)` pass Markdown source, or for `rtf` the JSON text of a `RichTextDocument`. A reload in a different format is sent as a load. `snapshot(expectedGeneration)` returns the complete current document with `documentId`, `generation`, `revision`, `format`, and `dirty`: Markdown carries `text`, and RTF carries `document` as JSON text. Native validation requires the field that belongs to the loaded format. Unchanged content is a successful snapshot, and native code treats it as "keep the loaded source", so an unedited RTF file is never rewritten.

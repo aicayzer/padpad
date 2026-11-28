@@ -994,7 +994,7 @@
 			repositoryURL = "https://github.com/aicayzer/inkkit";
 			requirement = {
 				kind = exactVersion;
-				version = 0.7.10;
+				version = 0.7.16;
 			};
 		};
 		C1B54B557F3434BE99D6F254 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */ = {

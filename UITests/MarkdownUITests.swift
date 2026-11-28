@@ -799,7 +799,7 @@ final class MarkdownUITests: PadUITestCase {
     private func expectUnsupportedImageFeedback(in app: XCUIApplication) {
         let feedback = app.buttons["editorFeedback"].firstMatch
         XCTAssertTrue(feedback.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(feedback.label.contains("Images aren’t supported."), feedback.label)
+        XCTAssertTrue(feedback.label.contains("PadPad can’t add images."), feedback.label)
     }
 
     private func paste(_ source: String, into app: XCUIApplication) {

@@ -39,12 +39,23 @@ Scratch text is intentionally temporary, because the quick pad is a scratch surf
 
 ### Formats
 
-- **Markdown** shows editable formatted content with no automatic fallback to source mode. Keep unsupported constructs as literal content and the exact source until edited. Show soft line breaks as line breaks without rewriting their source syntax. Keep authored empty paragraphs across saving and reopening. There is no image management.
+- **Markdown** shows editable formatted content with no automatic fallback to source mode. Keep unsupported constructs as literal content and the exact source until edited. Show soft line breaks as line breaks without rewriting their source syntax. Keep authored empty paragraphs across saving and reopening. Images and wiki links display view-only; PadPad never adds, stores or manages images.
 - **Plain text** is a separate supported format.
 - **RTF** opens through `InkKitRTF` and edits in InkKit's formatted mode. `PadDocument.text` holds RTF as canonical `RichTextDocument` JSON (`PadRichText`). If the converter refuses a file (pictures, RTFD, merged cells and other content it cannot keep), leave it closed with an alert; never open it in a way a later save could overwrite. An unedited RTF file is never rewritten, and an unedited Save As copies its bytes. RTFD packages are an unsupported type.
 - The footer format button cycles unsaved quick-pad drafts through the enabled formats in MD, TXT, RTF order. MD and TXT keep the exact source. A switch to or from RTF converts, and any conversion that loses something, including every RTF to TXT switch, needs confirmation first.
 - File-backed windows respect their extension and omit the footer switch. Explicit Save As can convert a copy and keep the original.
 - Settings: Files puts Enabled formats and Default format at the top of Drafts. Enabled formats uses a native pop-up button with independently checked menu items. Editor controls format-button visibility under Text.
+
+### Images and wiki links
+
+- Showing an image or following a link never changes the document. A paste or drop of an image stays refused with the "PadPad can’t add images." pill.
+- InkKit's `files` adapter shows path images and `![[name]]` embeds. Never set its `images` adapter: it imports pasted and dropped images.
+- Native code reads local images and fetches remote ones, then serves them to the page through the `padpad-image` scheme. Remote requests use an ephemeral session without cookies, a 15-second request timeout and a 20 MB limit. ImageIO must recognize the bytes as an image WebKit shows; SVG isn't shown. The page never reaches the network or the disk, and its Content Security Policy allows images only from that scheme and `blob:`.
+- A path resolves against the document's folder, including percent-encoding, angle brackets, `file:` URLs and absolute paths. An embed is found by name, as a wiki link is. A draft has no folder: a relative image shows a quiet placeholder, and a remote image still shows.
+- A file PadPad doesn't show, such as a PDF or a note, is a quiet placeholder without a button. A missing file shows InkKit's missing card.
+- An image PadPad isn't allowed to read shows a placeholder with **Allow Access…**, which opens a folder panel on the document's folder. Grants are app-scoped bookmarks (`PadFolderAccess`) that last across launches and cover subfolders. A grant refreshes the references of every open document inside it. Reset App forgets the grants.
+- A wiki link opens its note in an independent window, through the normal open path. The target matches a file name without its extension, ignoring case, in the document's folder and its subfolders, nearest first, Markdown before plain text and RTF. When nothing is nearer and a granted folder holds the document, the search widens up to that folder. The search skips hidden folders and packages and stops after 2,000 folders or 50,000 entries. A fragment opens the note without scrolling. A missing note, or a link in a draft, shows a pill. Without access to the folder, PadPad asks for it first.
+- Copy, Copy All Contents and Print take image bytes from the editor's cache, which clears when the document reloads or closes. Images that copy and print can't carry, such as HEIC, are converted to PNG.
 
 ### Clipboard
 
@@ -73,7 +84,7 @@ Scratch text is intentionally temporary, because the quick pad is a scratch surf
 
 ## Architecture
 
-- `App/Document/` owns document state, persistence, naming, format conversion and the windows. `PadDocument` keeps its state in `PadDocument.swift`, with one extension file per concern: editor bridge, quick-pad lifecycle, format switching, and files. `PadDraftSettings` holds the Files settings, shared by every document. `PadWindowInput` holds the keyboard and focus handling both window types share. `App/Editor/` owns the offline InkKit bridge (Markdown and RTF) and focus helpers.
+- `App/Document/` owns document state, persistence, naming, format conversion and the windows. `PadDocument` keeps its state in `PadDocument.swift`, with one extension file per concern: editor bridge, quick-pad lifecycle, format switching, and files. `PadDraftSettings` holds the Files settings, shared by every document. `PadWindowInput` holds the keyboard and focus handling both window types share. `PadReferences` finds and reads the images and notes a document refers to, and `PadFolderAccess` keeps folder grants. `App/Editor/` owns the offline InkKit bridge (Markdown and RTF), each editor's image cache and scheme handler (`PadEditorReferences`), and focus helpers.
 - `editor/` is a thin host bootstrap for `@aicayzer/inkkit`, bundled offline. [editor/BRIDGE.md](editor/BRIDGE.md) defines the bridge protocol. InkKit owns Markdown preservation, tables, clipboard conversion and optional managed images, so a shared-engine fix and its regression test belong in the InkKit repository. Tests here check the package facade.
 - The app delegate owns the lifecycle through `PadWorkspace`, which retains the quick pad and the independent file documents. Menus target the focused document; Settings configure the quick pad and shared preferences.
 - `project.yml` is the source for identity and build configuration. The generated `Pad.xcodeproj` and shared schemes are committed for Xcode Cloud; regenerate and commit them together, because CI fails if they differ.

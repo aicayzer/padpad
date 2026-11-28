@@ -6,11 +6,15 @@ import {
   type DocumentInput,
   type DiagnosticReport,
   type DocumentSnapshot,
+  type FileAdapter,
+  type FilePresentation,
+  type FileReference,
   type FormatCommand,
   type FindSession,
   type FormatOptions,
   type KeyInput,
   type TableCommand,
+  type WikiLinkAdapter,
   canOpenLink,
   normalizeLinkAddress,
 } from "@aicayzer/inkkit";
@@ -126,6 +130,106 @@ function writeClipboard(output: ClipboardOutput): Promise<void> {
     });
   });
 }
+// PadPad shows images and wiki links, and never adds images. Native code finds and reads files, fetches remote
+// images and serves them through its own scheme, so the page never reaches the network or the disk.
+type ReferenceContext = { documentId: string; generation: number };
+async function askNative(
+  message: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const handler = (
+    window as unknown as {
+      webkit?: {
+        messageHandlers?: {
+          references?: { postMessage(message: unknown): Promise<unknown> };
+        };
+      };
+    }
+  ).webkit?.messageHandlers?.references;
+  if (!handler) throw new Error("The file bridge is unavailable");
+  const answer = await handler.postMessage(message);
+  if (typeof answer !== "object" || answer === null)
+    throw new Error("The file bridge sent no answer");
+  return answer as Record<string, unknown>;
+}
+function fileRequest(reference: FileReference, context: ReferenceContext) {
+  return {
+    kind: reference.kind,
+    target: reference.target,
+    label: reference.label ?? null,
+    documentId: context.documentId,
+    generation: context.generation,
+  };
+}
+function fromBase64(text: string): Uint8Array {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++)
+    bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+// InkKit checks every presentation, so native answers pass through as they are.
+const files: FileAdapter = {
+  async resolve(reference, context) {
+    const answer = await askNative({
+      action: "resolve",
+      ...fileRequest(reference, context),
+    });
+    return answer as unknown as FilePresentation;
+  },
+  async exportImage(reference, context) {
+    const answer = await askNative({
+      action: "export",
+      ...fileRequest(reference, context),
+    });
+    if (typeof answer.bytes !== "string" || typeof answer.mimeType !== "string")
+      throw new Error("The image has no bytes");
+    return {
+      bytes: fromBase64(answer.bytes),
+      mimeType: answer.mimeType,
+      ...(typeof answer.filename === "string" && answer.filename
+        ? { filename: answer.filename }
+        : {}),
+    };
+  },
+  // A placeholder's Allow Access button and a card's Open button.
+  open(reference, context) {
+    post({ type: "openFile", ...fileRequest(reference, context) });
+  },
+};
+const wikiLinks: WikiLinkAdapter = {
+  open(reference, context) {
+    post({
+      type: "openWikiLink",
+      target: reference.target,
+      documentId: context.documentId,
+      generation: context.generation,
+    });
+  },
+};
+// InkKit leaves dropped image files to a host with a file adapter. PadPad never adds images, so it refuses them as
+// InkKit refuses them for a host without one: the document stays as it is, and the person is told.
+const imageName = /\.(png|jpe?g|gif|webp|avif|bmp|tiff?|heic|heif|svg)$/i;
+root.addEventListener(
+  "drop",
+  (event) => {
+    const data = event.dataTransfer;
+    if (!data || data.getData("text/html")) return;
+    const images = Array.from(data.files ?? []).filter(
+      (file) => file.type.startsWith("image/") || imageName.test(file.name),
+    );
+    if (!images.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (documentContext)
+      post({
+        type: "editorWarning",
+        code: "image-unsupported",
+        source: "edit",
+        ...documentContext,
+      });
+  },
+  true,
+);
 const editor = await InkKitEditor.mount(
   root,
   {
@@ -169,7 +273,7 @@ const editor = await InkKitEditor.mount(
     },
     clipboard: writeClipboard,
   },
-  { formats, textInput: { smartPunctuation: false } },
+  { formats, textInput: { smartPunctuation: false }, files, wikiLinks },
 );
 finder = editor.findSession((state) => post({ type: "searchState", ...state }));
 diagnosticsReader = () => editor.diagnosticReport();
@@ -267,6 +371,16 @@ const facade = {
     const output = await editor.clipboardSnapshot("document", expected);
     warnIfDegraded(output);
     return output;
+  },
+  // Shows every wiki link and embed again, such as after a folder grant. A stale request changes nothing.
+  refreshReferences(expected: number) {
+    try {
+      editor.refreshReferences(undefined, expected);
+      return true;
+    } catch (error) {
+      if (error instanceof InkKitError) return false;
+      throw error;
+    }
   },
   setEditingMode: (mode: "source" | "formatted", expected: number) =>
     guardedCommand(() => editor.setEditingMode(mode, expected)),

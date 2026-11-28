@@ -86,6 +86,8 @@ enum PadProblem: Equatable {
         case snapshot
         /// Making a file name from the naming format in Settings.
         case nameFormat
+        /// Showing a document's images or following a wiki link.
+        case reference
     }
 
     init(_ error: any Error, during context: Context) {
@@ -94,9 +96,14 @@ enum PadProblem: Equatable {
             self = .message(error.message)
             return
         }
+        // A link or image that can't be followed leaves the document as it is.
+        if let error = error as? PadReferenceError {
+            self = .message(error.message)
+            return
+        }
         switch context {
         case .snapshot: self = .message(Self.snapshotFailed); return
-        case .editor: self = .message(Self.editorFailed); return
+        case .editor, .reference: self = .message(Self.editorFailed); return
         case .copy: self = .message(Self.copyFailed); return
         case .convert: self = .message(Self.convertFailed); return
         default: break
@@ -232,7 +239,7 @@ enum PadProblem: Equatable {
         case .copy: .message(copyFailed)
         case .convert: .message(convertFailed)
         case .snapshot: .message(snapshotFailed)
-        case .editor: .message(editorFailed)
+        case .editor, .reference: .message(editorFailed)
         }
     }
 
@@ -278,10 +285,32 @@ extension PadMarkdownEditorFeedback {
         case (.edit, "operation-pending"): PadMarkdownEditorError.pasting
         case (.edit, "read-only"): PadMessage(text: "This content can’t be edited.")
         case (.edit, "stale-document"): PadMarkdownEditorError.textChanged
-        case (.edit, "image-unsupported"): PadMessage(text: "Images aren’t supported.", hint: "Paste as Plain Text keeps only the text.")
+        case (.edit, "image-unsupported"): PadMessage(text: "PadPad can’t add images.", hint: "Paste as Plain Text keeps only the text.")
         case (.edit, "image-unavailable"): PadMessage(text: "Couldn’t add that image.")
-        case (.edit, "file-unavailable"): PadMessage(text: "Couldn’t add that file.")
         default: PadMarkdownEditorError.editorFailed
+        }
+    }
+}
+
+/// Why PadPad couldn't follow a wiki link or show a file a document refers to.
+enum PadReferenceError: Error, Equatable {
+    case noteNotFound(String)
+    case fileNotFound(String)
+    /// A draft has no folder to look in.
+    case unsavedDraft
+    /// The folder the person chose couldn't be remembered.
+    case folderUnavailable
+
+    var message: PadMessage {
+        switch self {
+        case .noteNotFound(let name):
+            PadMessage(text: "Couldn’t find “\(name)”.", hint: "PadPad looks in this file’s folder and the folders inside it.")
+        case .fileNotFound(let name):
+            PadMessage(text: "Couldn’t find “\(name)”.")
+        case .unsavedDraft:
+            PadMessage(text: "Save this draft to open linked notes.")
+        case .folderUnavailable:
+            PadMessage(text: "PadPad can’t use this folder.", hint: "Choose another folder.")
         }
     }
 }

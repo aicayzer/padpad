@@ -18,9 +18,24 @@ RTF files are read and written natively with `InkKitRTF`: `RTFConverter.document
 
 Ordinary copy exports readable text and semantic HTML. `clipboard(generation)` asynchronously captures all content; await it before replacing the pasteboard. Copy as Markdown uses a fresh snapshot. `pasteAsPlainText(text)` inserts literal text.
 
-PadPad mounts InkKit without an image adapter and preserves image syntax literally. It does not import, store, resolve, or export managed image bytes. InkKit refuses a paste or drop that would insert an image, including mixed HTML with images, inserts nothing, and reports `image-unsupported` through `events.error`; the bridge forwards it as an `editorWarning` and the native side shows the "Images aren’t supported" pill. Paste as Plain Text remains available to keep the text. InkKit does not refuse images in its Markdown source surface, which receives text only; the native TXT editor ignores graphics. Neither shows the pill.
+PadPad shows images view-only and never imports one, so InkKit is mounted with a `files` adapter and without an `images` adapter. InkKit refuses a paste that would insert an image, including mixed HTML with images, inserts nothing, and reports `image-unsupported` through `events.error`. It leaves dropped image files to a host with a `files` adapter, so the bootstrap refuses them itself: a capture-phase `drop` listener on the editor root cancels a drop of image files without HTML, in formatted and source modes, and reports the same `image-unsupported` warning. Other drops are unchanged. The bridge forwards the warning as an `editorWarning`, and the native side shows the "PadPad can’t add images." pill. Paste as Plain Text remains available to keep the text. The native TXT editor ignores graphics without the pill.
 
-Authored Markdown image references remain literal source. `writeClipboard` receives readable text and semantic HTML only; the native `PadClipboardContents` writer supplies those representations. Scoped requests receive `clipboardResponse` acknowledgments after a successful native write; stale requests and write failures reject the operation. TXT editing remains in the native text editor.
+`writeClipboard` receives readable text and semantic HTML only, with images embedded as `data:` URLs from the file adapter's export; the native `PadClipboardContents` writer supplies those representations. Scoped requests receive `clipboardResponse` acknowledgments after a successful native write; stale requests and write failures reject the operation. TXT editing remains in the native text editor.
+
+## Images, embeds and wiki links
+
+The page never reaches the network or the disk. Its Content Security Policy allows images only from the `padpad-image` scheme, which the native `PadImageSchemeHandler` serves from the editor's cache, and from `blob:`, which InkKit uses to decode images for clipboard and print output.
+
+The `files` adapter asks native code through the `references` message handler, a `WKScriptMessageHandlerWithReply` in the page world. Each request carries `action`, `kind` (`path` or `wiki`), `target`, `label` (or null), `documentId` and `generation`; native code refuses a request for another document with `stale-document`.
+
+- `resolve` answers with a `FilePresentation`: `image` with a `padpad-image://image/<token>` URL and its MIME type, a `file` placeholder (`symbol` `image` or `file`, and `action` "Allow Access…" when PadPad needs folder access), `missing`, or `error` with a short message. InkKit validates the answer.
+- `export` answers with `bytes` (Base64), `mimeType` and `filename` for copy and print, or rejects with `image-unavailable`.
+
+`FileAdapter.open`, called by a placeholder's button or a card's Open button, posts `openFile` with the same fields. `WikiLinkAdapter.open` posts `openWikiLink` with `target`, `documentId` and `generation`; `target` is empty for a heading in the same note. The bootstrap supplies no `WikiLinkAdapter.resolve` or `suggest`, so every wiki link is drawn as present and typing `[[` offers no names.
+
+`refreshReferences(generation)` resolves every wiki link and embed again, after a folder grant or when a draft gets a folder. It returns `false` for a stale generation instead of reporting an error.
+
+A card that can't be shown says so in place with InkKit's Retry button, so the native side records `file-unavailable` warnings in diagnostics without showing a pill.
 
 ## Verification
 
@@ -36,7 +51,7 @@ Links use InkKit's policy. `normalizeLink(input)` wraps `normalizeLinkAddress` f
 
 RTF documents have no source mode, and their command state reports headings, quotes and code blocks as unavailable and the alignment commands as available; the Aa menu follows it. The host keymap binds underline to Mod-u in both formats.
 
-Print first captures current source, then awaits the scoped `printableSnapshot`, for Markdown and RTF alike. Its complete HTML includes print CSS and frozen inline image assets. A separate WebKit view waits for fonts and image decoding before presenting the native print panel, including macOS PDF options. Safe fallback warnings appear in the printable content. Snapshot, asset, rendering, and stale document failures stop printing and retain writing.
+Print first captures current source, then awaits the scoped `printableSnapshot`, for Markdown and RTF alike. Its complete HTML includes print CSS and frozen inline image assets, which InkKit takes from the file adapter's export. A separate WebKit view waits for fonts and image decoding before presenting the native print panel, including macOS PDF options. Safe fallback warnings appear in the printable content. Snapshot, asset, rendering, and stale document failures stop printing and retain writing.
 
 ## Local diagnostics
 

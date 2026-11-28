@@ -49,6 +49,7 @@ extension PadDocument {
             guard !self.holdInitialReadingFocus() else { return }
             self.panel?.requestEditorFocus()
         }
+        connectReferences(to: editor)
         markdownEditor = editor
         editorSnapshot = { [weak editor] in
             guard let editor else { throw CocoaError(.coderReadCorrupt) }

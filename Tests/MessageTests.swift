@@ -263,7 +263,7 @@ import Testing
         document.text = "Keep this"
         document.refuseImage()
         #expect(document.editorFeedback == PadMarkdownEditorFeedback(code: "image-unsupported", source: .edit))
-        #expect(document.editorFeedback?.message.text == "Images aren’t supported.")
+        #expect(document.editorFeedback?.message.text == "PadPad can’t add images.")
         #expect(document.text == "Keep this")
         #expect(document.alert == nil)
         document.dismissMessage()

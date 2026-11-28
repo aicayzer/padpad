@@ -64,6 +64,10 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
     var onChanged: (String, UUID) -> Void = { _, _ in }
     var onError: (any Error) -> Void = { _ in }
     var onFeedback: (PadMarkdownEditorFeedback, UUID) -> Void = { _, _ in }
+    /// The person opened a wiki link, by its target, which is empty for a heading in the same note.
+    var onOpenWikiLink: (String) -> Void = { _ in }
+    /// The person pressed a file card's Open button or a placeholder's button.
+    var onOpenFile: (PadFileReference) -> Void = { _ in }
     var onReady: () -> Void = {}
     /// The page restarted after its process ended; the owner loads its latest text again.
     var onRestarted: () -> Void = {}
@@ -79,6 +83,8 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
 
     @ObservationIgnored var clipboardWriter: (PadClipboardContents) throws -> Void = { try $0.write(to: .general) }
     @ObservationIgnored let webView: WKWebView
+    /// The images this editor shows, kept until the document reloads or closes.
+    @ObservationIgnored let references: PadEditorReferences
     @ObservationIgnored private var editorURL: URL?
     @ObservationIgnored private var pageReady = false
     @ObservationIgnored private var readingWidth: Double?
@@ -156,6 +162,9 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.isElementFullscreenEnabled = false
+        let references = PadEditorReferences()
+        configuration.setURLSchemeHandler(PadImageSchemeHandler(references: references), forURLScheme: PadEditorReferences.scheme)
+        self.references = references
         webView = PadMarkdownWebView(frame: .zero, configuration: configuration)
         super.init()
         inputBuffer.onInput = { [weak self] in
@@ -166,6 +175,8 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         }
         (webView as? PadMarkdownWebView)?.onAttach = { [weak self] in self?.onReady() }
         configuration.userContentController.add(PadMarkdownMessageProxy(target: self), name: "host")
+        configuration.userContentController.addScriptMessageHandler(PadReferenceMessageProxy(target: self),
+                                                                    contentWorld: .page, name: "references")
         configuration.userContentController.addUserScript(WKUserScript(source: """
             window.addEventListener('error', event => {
               webkit.messageHandlers.host.postMessage({type:'error', message:String(event.message)})
@@ -203,6 +214,7 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         generation += 1
         diagnostics?.record(.load, scope: diagnosticScope, format: format, generation: generation)
         self.documentID = documentID
+        references.clear()
         activeMarks = []
         canUndo = false
         canRedo = false
@@ -503,6 +515,12 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         call("setEditingMode", json(mode), json(generation))
     }
 
+    /// Shows wiki links and embeds again after something they point to changed, such as a folder grant.
+    func refreshReferences() {
+        guard isReady else { return }
+        call("refreshReferences", json(generation))
+    }
+
     func undo() { guard canUndo else { return }; call("undo", json(generation)) }
     func redo() { guard canRedo else { return }; call("redo", json(generation)) }
     func find(direction: Int = 0) {
@@ -699,6 +717,16 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
             NSWorkspace.shared.open(url)
         case "requestLink":
             presentLink()
+        case "openWikiLink":
+            guard message["generation"] as? Int == generation,
+                  message["documentId"] as? String == documentID?.uuidString,
+                  let target = message["target"] as? String else { return }
+            onOpenWikiLink(target)
+        case "openFile":
+            guard message["generation"] as? Int == generation,
+                  message["documentId"] as? String == documentID?.uuidString,
+                  let reference = PadFileReference(message) else { return }
+            onOpenFile(reference)
         case "writeClipboard":
             guard let requestID = message["requestId"] as? String else { return }
             var response: [String: String] = [:]
@@ -724,10 +752,34 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
             diagnostics?.record(.refusal, scope: diagnosticScope, format: documentFormat, generation: generation,
                                 code: code, reason: message["reason"] as? String)
             diagnostics?.captureIncident(from: self)
+            // A file card that couldn't be shown says so in place, with its own Retry button.
+            guard code != "file-unavailable" else { return }
             showFeedback(PadMarkdownEditorFeedback(code: code, source: source))
         case "error":
             report(PadMarkdownEditorError.script(message["message"] as? String ?? "Unknown error"))
         default: break
+        }
+    }
+
+    /// Answers the page's file requests: how to show a reference, and the bytes copy and print need.
+    /// A request from a document that has since been replaced is refused.
+    fileprivate func answer(_ body: Any) async -> (Any?, String?) {
+        guard let message = body as? [String: Any], let action = message["action"] as? String,
+              let reference = PadFileReference(message) else { return (nil, "invalid-argument") }
+        let expectedGeneration = generation
+        guard message["generation"] as? Int == expectedGeneration,
+              message["documentId"] as? String == documentID?.uuidString else { return (nil, "stale-document") }
+        switch action {
+        case "resolve":
+            let presentation = await references.presentation(for: reference)
+            guard generation == expectedGeneration else { return (nil, "stale-document") }
+            return (presentation.json, nil)
+        case "export":
+            guard let image = try? await references.portableImage(for: reference) else { return (nil, "image-unavailable") }
+            guard generation == expectedGeneration else { return (nil, "stale-document") }
+            return (["bytes": image.data.base64EncodedString(), "mimeType": image.mimeType, "filename": image.filename], nil)
+        default:
+            return (nil, "invalid-argument")
         }
     }
 
@@ -753,6 +805,21 @@ private final class PadMarkdownMessageProxy: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame else { return }
         target?.receive(message.body)
+    }
+}
+
+@MainActor
+private final class PadReferenceMessageProxy: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: PadMarkdownEditorController?
+    init(target: PadMarkdownEditorController) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        guard message.frameInfo.isMainFrame, let target else { replyHandler(nil, "unavailable"); return }
+        let body = message.body
+        Task { @MainActor in
+            let (value, error) = await target.answer(body)
+            replyHandler(value, error)
+        }
     }
 }
 

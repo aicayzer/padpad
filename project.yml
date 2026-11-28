@@ -71,7 +71,8 @@ targets:
       path: App/Pad.entitlements
       properties:
         com.apple.security.app-sandbox: true
-        # WebKit helper processes require this even for the offline editor; its page blocks remote resources.
+        # PadPad fetches remote images in documents natively, and WebKit helper processes require it too.
+        # The editor page itself blocks remote resources.
         com.apple.security.network.client: true
         com.apple.security.print: true
         com.apple.security.files.user-selected.read-write: true

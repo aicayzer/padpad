@@ -1,6 +1,7 @@
 import AppKit
 import InkKitRTF
 import Observation
+import os
 import WebKit
 
 enum PadMarkdownFormatCommand: String {
@@ -100,6 +101,7 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
     @ObservationIgnored private var hasFocusedDocument = false
     @ObservationIgnored private var restarts: [ContinuousClock.Instant] = []
     private static let restartLimit = 3
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PadPad", category: "editor")
 
     var ownsFirstResponder: Bool {
         guard let responder = webView.window?.firstResponder else { return false }
@@ -181,12 +183,16 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
         configuration.userContentController.add(PadMarkdownMessageProxy(target: self), name: "host")
         configuration.userContentController.addScriptMessageHandler(PadReferenceMessageProxy(target: self),
                                                                     contentWorld: .page, name: "references")
+        // Installed before the page's own scripts, so an error while the bundle starts is reported too.
         configuration.userContentController.addUserScript(WKUserScript(source: """
             window.addEventListener('error', event => {
-              webkit.messageHandlers.host.postMessage({type:'error', message:String(event.message)})
+              webkit.messageHandlers.host.postMessage({type: 'error', message: String(event.message),
+                source: String(event.filename || ''), line: event.lineno || 0, column: event.colno || 0,
+                thrown: event.error != null, stack: event.error?.stack == null ? null : String(event.error.stack)})
             });
             window.addEventListener('unhandledrejection', event => {
-              webkit.messageHandlers.host.postMessage({type:'error', message:String(event.reason)})
+              webkit.messageHandlers.host.postMessage({type: 'error', message: String(event.reason), thrown: true,
+                stack: event.reason?.stack == null ? null : String(event.reason.stack)})
             });
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView.navigationDelegate = self
@@ -759,7 +765,15 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
             guard code != "file-unavailable" else { return }
             showFeedback(PadMarkdownEditorFeedback(code: code, source: source))
         case "error":
-            report(PadMarkdownEditorError.script(message["message"] as? String ?? "Unknown error"))
+            let error = PadPageError(message)
+            guard !error.isHarmless else {
+                Self.logger.notice("Ignored a harmless editor page warning: \(error.message, privacy: .public)")
+                return
+            }
+            Self.logger.error("""
+                Editor page error: \(error.message) at \(error.source):\(error.line):\(error.column) \(error.stack ?? "")
+                """)
+            report(PadMarkdownEditorError.script(error.message))
         default: break
         }
     }

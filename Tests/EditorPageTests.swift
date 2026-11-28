@@ -109,6 +109,33 @@ private final class SchemeTask: NSObject, @MainActor WKURLSchemeTask {
         #expect((request(handler, address).error as? URLError)?.code == .fileDoesNotExist)
     }
 
+    // MARK: Page errors
+
+    @Test(arguments: PadPageError.harmlessMessages)
+    func browserResizeObserverWarningsAreHarmless(_ message: String) {
+        #expect(PadPageError(message: message, thrown: false).isHarmless)
+        #expect(PadPageError(["type": "error", "message": message, "thrown": false, "stack": NSNull()]).isHarmless)
+    }
+
+    @Test func everythingElseIsFatal() {
+        // A script that throws the warning's text is a real failure.
+        #expect(!PadPageError(message: "ResizeObserver loop limit exceeded", thrown: true).isHarmless)
+        #expect(!PadPageError(message: "ResizeObserver loop limit exceeded.", thrown: false).isHarmless)
+        #expect(!PadPageError(message: "Error: ResizeObserver loop limit exceeded", thrown: false).isHarmless)
+        #expect(!PadPageError(message: "Script error.", thrown: false).isHarmless)
+        #expect(!PadPageError(message: "TypeError: undefined is not an object", thrown: true).isHarmless)
+        // A report that doesn't say whether something was thrown counts as thrown.
+        #expect(!PadPageError(["message": "ResizeObserver loop limit exceeded"]).isHarmless)
+        #expect(PadPageError([:]).message == "Unknown error")
+    }
+
+    @Test func readsTheReportedFields() {
+        let error = PadPageError(["message": "Error: Boom", "source": PadEditorPage.url.absoluteString, "line": 3,
+                                  "column": 9, "thrown": true, "stack": "@padpad-editor://editor/index.html:3:9"])
+        #expect(error == PadPageError(message: "Error: Boom", source: PadEditorPage.url.absoluteString, line: 3,
+                                      column: 9, thrown: true, stack: "@padpad-editor://editor/index.html:3:9"))
+    }
+
     // MARK: Loaded page
 
     /// A headless editor, never put in a window, with a window-sized frame.
@@ -165,6 +192,31 @@ private final class SchemeTask: NSObject, @MainActor WKURLSchemeTask {
         #expect(message.contains("Probe failure"))
         #expect(message != "Script error.")
         #expect(!editor.isReady)
+    }
+
+    @Test func aResizeObserverLoopLeavesTheEditorOn() async throws {
+        let (editor, log) = try await editor()
+        // An observer that resizes what it observes on every notification makes WebKit report its loop warning.
+        try await runInPage(editor, """
+            window.reported = new Promise(resolve => addEventListener('error', event => resolve({
+              message: event.message, thrown: event.error != null
+            }), {once: true}));
+            const box = document.createElement('div');
+            box.style.height = '1px';
+            document.body.append(box);
+            new ResizeObserver(() => { box.style.height = `${box.offsetHeight + 1}px` }).observe(box);
+            """)
+        let reported = try await value(editor, """
+            return await Promise.race([window.reported, new Promise(resolve => setTimeout(() => resolve(null), 3000))])
+            """) as? [String: Any]
+        let message = try #require(reported?["message"] as? String, "WebKit reported no ResizeObserver warning")
+        let warning = PadPageError(message: message, thrown: reported?["thrown"] as? Bool ?? true)
+        #expect(warning.isHarmless)
+
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(log.errors.isEmpty)
+        #expect(editor.isReady)
+        #expect(try await editor.snapshot() == nil)
     }
 }
 

@@ -475,10 +475,5 @@ window.addEventListener("keydown", (event) => {
     post({ type: "requestLink" });
   }
 });
-window.addEventListener("error", (event) =>
-  post({ type: "error", message: event.message }),
-);
-window.addEventListener("unhandledrejection", (event) =>
-  post({ type: "error", message: String(event.reason) }),
-);
+// The native host installs the page's error listeners before this bundle runs (`PadMarkdownEditorController`).
 post({ type: "ready" });

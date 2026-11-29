@@ -49,9 +49,9 @@ struct PadAlert: Equatable {
     }
 
     /// Explains, the first time it happens, that a closed draft kept in Marfa cleared and a new one started.
-    static func draftInMarfa(clearing: String) -> PadAlert {
+    static func draftSentToMarfa(clearing: String) -> PadAlert {
         PadAlert(title: "Drafts clear \(clearing)",
-                 message: "Your last draft is in Marfa, so PadPad started a new one.",
+                 message: "PadPad sends your last draft to Marfa and opens it again if Marfa doesn’t take it.",
                  action: .openSettings, informs: true)
     }
 

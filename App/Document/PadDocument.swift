@@ -246,11 +246,14 @@ final class PadDocument {
     var draftStatus: String? {
         guard url == nil else { return nil }
         if keepsInMarfa, let marfa {
+            if marfaLink?.refused == true { return "Marfa didn’t take this pad. Save sends it again." }
             return (marfaLink?.tier ?? marfa.settings.destination.tier) == .library
                 ? "Kept in your Marfa library."
                 : "Kept in your Marfa feed. Save moves it to your library."
         }
-        if isQuickPad && drafts.saveAutomatically { return "Not saved yet. PadPad saves it when you close it." }
+        // Only the quick pad's drafts clear; a draft in its own window stays until it is saved or closed.
+        guard isQuickPad else { return "Not saved." }
+        if drafts.saveAutomatically { return "Not saved yet. PadPad saves it when you close it." }
         return "Not saved. Drafts clear \(drafts.clearingDescription)."
     }
     /// The file holds everything in the editor.

@@ -19,6 +19,8 @@ final class PadWorkspace {
     private let defaults: UserDefaults
     private let presentsWindows: Bool
     private(set) var isTransitioning = false
+    /// PadPad agreed to quit, so nothing new opens.
+    private(set) var isTerminating = false
     private(set) var resetError: String?
     private let presentAlert: PadAlert.Presenter?
 
@@ -61,6 +63,35 @@ final class PadWorkspace {
             pad?.reconcileWithMarfa()
         }
         marfa.onLocalDraft = { [weak pad] in pad?.becomeLocalDraft() }
+        marfa.onFailure = { [weak self] in self?.recover($0) ?? false }
+    }
+
+    /// Shows again the text of writes Marfa didn't take. The quick pad keeps text that is still its own; any other
+    /// text opens in a draft window of its own, never over the quick pad's text, saying why. False while PadPad
+    /// quits, resets or can't show it, so it is shown at a later look or the next launch.
+    func recover(_ recovery: PadMarfaRecovery) -> Bool {
+        guard !isTransitioning, !isTerminating else { return false }
+        if let kept = quickPad.takeMarfaFailure(recovery) { return kept }
+        let body = recovery.body ?? ""
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? recovery.title ?? "" : body
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+        let document = PadDocument(defaults: defaults, defaultFolder: quickPad.folder,
+                                   presentsWindow: presentsWindows, role: .file, drafts: quickPad.drafts,
+                                   editingShortcuts: quickPad.editingShortcuts, presentAlert: presentAlert)
+        document.appSettings = settings
+        document.workspace = self
+        document.replaceDraft(format: quickPad.drafts.format == .rtf ? .md : quickPad.drafts.format, text: text)
+        document.savedText = ""
+        if let title = recovery.title, !title.isEmpty, text != title, let name = try? PadFilename.validatedStem(title) {
+            document.pendingName = name
+        }
+        document.error = PadMessage(text: "Marfa didn’t take this draft.",
+                                    hint: "\(recovery.failure.reason) Save it to keep it.")
+        documents.append(document)
+        settings.hasFileWindows = true
+        focusedDocument = document
+        document.show()
+        return true
     }
 
     var activeDocument: PadDocument { focusedDocument }
@@ -152,7 +183,10 @@ final class PadWorkspace {
     func prepareToTerminate() async -> Bool {
         guard !isTransitioning else { return false }
         isTransitioning = true
-        defer { isTransitioning = false }
+        defer {
+            isTransitioning = false
+            marfa.recoverSoon()
+        }
         // Capture every editor before allowing a destructive decision in any window.
         for document in allDocuments {
             guard await document.captureForReset() else { return false }
@@ -162,6 +196,7 @@ final class PadWorkspace {
         for document in allDocuments {
             guard document.canTerminate() else { return false }
         }
+        isTerminating = true
         return true
     }
 
@@ -170,6 +205,7 @@ final class PadWorkspace {
         isTransitioning = true
         defer { isTransitioning = false }
         resetError = nil
+        defer { marfa.recoverSoon() }
         for document in allDocuments {
             guard await document.captureForReset() else {
                 resetError = "Couldn’t reset PadPad. Try again."

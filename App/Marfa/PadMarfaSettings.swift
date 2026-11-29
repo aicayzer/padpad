@@ -52,6 +52,16 @@ final class PadMarfaSettings {
     var instanceChanged: Bool {
         didSet { defaults.set(instanceChanged, forKey: Keys.instanceChanged) }
     }
+    /// Writes whose text PadPad shows elsewhere: in a file, a draft or a pad that keeps it. They leave the queue once
+    /// Marfa stops trying them, and are never shown again. Read and written straight from the defaults, so a write
+    /// settled just before quitting is known at the next launch.
+    var settledWrites: Set<String> {
+        get { Set(defaults.stringArray(forKey: Keys.settledWrites) ?? []) }
+        set {
+            if newValue.isEmpty { defaults.removeObject(forKey: Keys.settledWrites) }
+            else { defaults.set(newValue.sorted(), forKey: Keys.settledWrites) }
+        }
+    }
     /// The tag that marks an item as one of PadPad's pads. PadPad lists and reopens only items that carry it, adds it
     /// to every pad it creates, and never removes it. Changing it affects new pads and listings, not existing items.
     /// It is never empty. Set it with `setTag(_:)`.
@@ -68,7 +78,8 @@ final class PadMarfaSettings {
         static let tag = "pad.marfa.tag"
         static let lastInstance = "pad.marfa.lastInstance"
         static let instanceChanged = "pad.marfa.instanceChanged"
-        static let all = [destination, server, type, tags, properties, tag, lastInstance, instanceChanged]
+        static let settledWrites = "pad.marfa.settledWrites"
+        static let all = [destination, server, type, tags, properties, tag, lastInstance, instanceChanged, settledWrites]
     }
 
     init(defaults: UserDefaults) {
@@ -122,10 +133,11 @@ final class PadMarfaSettings {
     /// The tags a new pad's item is created with: PadPad's tag first, then the default tags, each once.
     var createTags: [String] { Self.cleaned([tag] + tags) }
 
-    /// Forgets what PadPad knew of the copy's instance, once the copy is removed.
-    func forgetInstance() {
+    /// Forgets what PadPad knew of the copy, once the copy is removed.
+    func forgetCopy() {
         lastInstance = nil
         instanceChanged = false
+        settledWrites = []
     }
 
     /// Restores every Marfa setting. Reset App signs out first.
@@ -136,7 +148,7 @@ final class PadMarfaSettings {
         tags = []
         properties = [:]
         tag = Self.defaultTag
-        forgetInstance()
+        forgetCopy()
         for key in Keys.all { defaults.removeObject(forKey: key) }
     }
 

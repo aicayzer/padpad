@@ -176,12 +176,8 @@ final class PadUITests: PadUITestCase {
         app.typeKey("s", modifierFlags: [.command, .shift])
         let sheet = app.sheets.firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 5), app.debugDescription)
-        app.typeKey("g", modifierFlags: [.command, .shift])
-        app.typeText(directory.path)
-        app.typeKey(.return, modifierFlags: [])
-        let save = sheet.buttons["OKButton"].firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
-        save.click()
+        app.goToFolder(directory.path, in: sheet)
+        sheet.buttons["OKButton"].firstMatch.click()
         let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
         editor.click()
@@ -696,16 +692,10 @@ final class PadUITests: PadUITestCase {
         app.typeText(" retained")
         app.typeKey("s", modifierFlags: .command)
         XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
-        app.typeKey("g", modifierFlags: [.command, .shift])
-        let path = app.textFields.firstMatch
-        XCTAssertTrue(path.waitForExistence(timeout: 5), app.debugDescription)
-        app.typeKey("a", modifierFlags: .command)
-        app.typeText(root.path)
-        app.typeKey(.return, modifierFlags: [])
         // The Touch Bar duplicates the label; target the picker’s dialog button.
-        let useFolder = app.dialogs["open-panel"].buttons["OKButton"].firstMatch
-        XCTAssertTrue(useFolder.waitForExistence(timeout: 5), app.debugDescription)
-        useFolder.click()
+        let picker = app.dialogs["open-panel"]
+        app.goToFolder(root.path, in: picker)
+        picker.buttons["OKButton"].firstMatch.click()
         let saved = NSPredicate { _, _ in
             (try? FileManager.default.contentsOfDirectory(atPath: root.path).count) == 1
         }

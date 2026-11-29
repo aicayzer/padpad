@@ -714,12 +714,8 @@ final class MarkdownUITests: PadUITestCase {
         // The refusal is itself a sheet, so this does not wait for every sheet to close as open(_:in:) does.
         let panel = app.sheets.firstMatch
         XCTAssertTrue(panel.waitForExistence(timeout: 10), app.debugDescription)
-        app.typeKey("g", modifierFlags: [.command, .shift])
-        app.typeText(file.path)
-        app.typeKey(.return, modifierFlags: [])
-        let choose = panel.buttons["OKButton"].firstMatch
-        XCTAssertTrue(choose.waitForExistence(timeout: 5), app.debugDescription)
-        choose.click()
+        app.goToFolder(file.path, in: panel)
+        panel.buttons["OKButton"].firstMatch.click()
         let pad = app.dialogs.firstMatch
         let message = pad.sheets.staticTexts["This document has pictures or other content PadPad can’t keep. Open it in TextEdit instead."].firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 10), app.debugDescription)
@@ -818,12 +814,8 @@ final class MarkdownUITests: PadUITestCase {
         app.typeKey("s", modifierFlags: [.command, .shift])
         let sheet = app.sheets.firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 10), app.debugDescription)
-        app.typeKey("g", modifierFlags: [.command, .shift])
-        app.typeText(directory.path)
-        app.typeKey(.return, modifierFlags: [])
-        let save = sheet.buttons["OKButton"].firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 5), app.debugDescription)
-        save.click()
+        app.goToFolder(directory.path, in: sheet)
+        sheet.buttons["OKButton"].firstMatch.click()
         let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed, app.debugDescription)
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
@@ -833,12 +825,8 @@ final class MarkdownUITests: PadUITestCase {
     private func open(_ file: URL, in app: XCUIApplication) {
         let sheet = app.sheets.firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 10), app.debugDescription)
-        app.typeKey("g", modifierFlags: [.command, .shift])
-        app.typeText(file.path)
-        app.typeKey(.return, modifierFlags: [])
-        let open = sheet.buttons["OKButton"].firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout: 5), app.debugDescription)
-        open.click()
+        app.goToFolder(file.path, in: sheet)
+        sheet.buttons["OKButton"].firstMatch.click()
         let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed, app.debugDescription)
     }

@@ -34,3 +34,5 @@ extension Bundle {
     var shortVersion: String { object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
     var buildNumber: String { object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "" }
 }
+
+// proof

@@ -239,6 +239,54 @@ import Testing
         #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == ["kept\nrefused words"])
     }
 
+    @Test func aRefusedPadTurnedOffDropsTheRefusedMessageAndSendsItsTextWhenMarfaTurnsOnAgain() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        _ = try await refuseAnEdit(in: fixture)
+        let id = try #require(pad.marfaLink?.itemID)
+        try await turnOff(fixture)
+        try #require(fixture.recovered.map(\.text) == ["kept\nrefused words"])
+        #expect(pad.error == nil)
+        #expect(pad.marfaLink?.refused == false)
+        // Turning Marfa on again goes on in the same item with all of the pad's text, without Save.
+        fixture.fake.verdict = { _ in .accepted }
+        fixture.settings.destination = .feed
+        await fixture.library.switching?.value
+        try await waitUntil("the copy to hydrate") { fixture.library.hasHydrated }
+        fixture.pause.fire()
+        await fixture.idle()
+        try await fixture.drain()
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "kept\nrefused words")
+        #expect(pad.marfaLink?.itemID == id)
+    }
+
+    @Test(arguments: [PadUnsavedChangesDecision.save, .discard])
+    func decidingTheDraftOfARefusedPadsTextLetsThePadClear(_ decision: PadUnsavedChangesDecision) async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let refused = try await refuseAnEdit(in: fixture)
+        try breakRecoveredDrafts(in: fixture)
+        try await turnOff(fixture)
+        let draft = try #require(fixture.recovered.first)
+        #expect(draft.text == "kept\nrefused words")
+        // The draft couldn't be kept on disk, so the pad and the queue still hold the text.
+        #expect(draft.error?.hint == "Marfa refused it. PadPad couldn’t keep a copy on this Mac. Save it to keep it.")
+        #expect(try await fixture.queued().contains { $0.id == refused.id })
+        pad.drafts.explainedClearing = true
+        pad.close(now: Self.start)
+        pad.showCurrent(now: Self.start.addingTimeInterval(10_000))
+        #expect(pad.text == "kept\nrefused words")
+        draft.resolveUnsavedChanges = { decision }
+        await draft.closeFileWindow()
+        #expect(pad.marfaLink?.failed.isEmpty != false)
+        #expect(pad.error == nil)
+        pad.close(now: Self.start.addingTimeInterval(10_000))
+        pad.showCurrent(now: Self.start.addingTimeInterval(20_000))
+        #expect(pad.text.isEmpty)
+    }
+
     @Test func aRefusedPadDoesNotClearWhileItHoldsTheOnlyCopyOfItsText() async throws {
         let fixture = try await MarfaFixture(destination: .feed, reopens: true)
         defer { fixture.cleanUp() }

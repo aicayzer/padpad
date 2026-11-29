@@ -323,8 +323,9 @@ extension PadDocument {
         }
     }
 
-    /// A draft of its own shows the text of these writes now. While Marfa is off the pad stops keeping them, so it
-    /// clears as a draft does, and sends all of its text if Marfa turns on again.
+    /// A draft of its own shows the text of these writes now. While Marfa is off the pad stops keeping them and no
+    /// longer says Marfa didn't take them, so it clears as a draft does, and sends all of its text if Marfa turns on
+    /// again.
     func marfaTextShownElsewhere(_ writes: Set<String>) {
         guard !keepsInMarfa, let link = marfaLink, !link.failed.isDisjoint(with: writes) else { return }
         link.failed.subtract(writes)
@@ -332,6 +333,7 @@ extension PadDocument {
         link.failedItems = []
         link.refused = false
         link.sent = nil
+        if error == PadMarfaProblem.refused.message || error == PadMarfaProblem.needsUpdate.message { error = nil }
         if !link.rejoining { marfaLink = nil }
     }
 
@@ -354,6 +356,8 @@ extension PadDocument {
         guard let draft = recoveredDraft else { return }
         workspace?.recoveredDrafts.remove(draft.id)
         workspace?.marfa.settle(Set(draft.writes))
+        // The quick pad kept its own writes only while no draft on disk held their text.
+        workspace?.quickPad.marfaTextShownElsewhere(Set(draft.writes))
         recoveredDraft = nil
     }
 

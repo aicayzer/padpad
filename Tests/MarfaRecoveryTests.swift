@@ -309,23 +309,98 @@ import Testing
         #expect(try await third.queued().contains { $0.id == create.id } == false)
     }
 
-    @Test(arguments: [false, true])
-    func aRecoveredDraftThePersonEmptiedGoesWhenItCloses(_ quitting: Bool) async throws {
+    @Test(arguments: [PadUnsavedChangesDecision.discard, .cancel])
+    func closingAnEmptiedRecoveredDraftAsksFirst(_ decision: PadUnsavedChangesDecision) async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }
         _ = try await recoverRefused("emptied", in: fixture)
         let draft = try #require(fixture.recovered.first)
-        draft.text = ""
-        if quitting {
-            #expect(await fixture.workspace.prepareToTerminate())
-        } else {
-            await draft.closeFileWindow()
-            #expect(fixture.recovered.isEmpty)
+        var asked = 0
+        draft.resolveUnsavedChanges = {
+            asked += 1
+            return decision
         }
-        #expect(fixture.workspace.recoveredDrafts.all().isEmpty)
+        draft.text = ""
+        await draft.closeFileWindow()
+        #expect(asked == 1)
+        #expect(fixture.recovered.contains { $0 === draft } == (decision == .cancel))
+        #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == (decision == .cancel ? ["emptied"] : []))
         let relaunched = try await MarfaFixture(destination: .feed, relaunching: fixture)
         await relaunched.library.recoveriesFinished()
-        #expect(relaunched.recovered.isEmpty)
+        #expect(relaunched.recovered.map(\.text) == (decision == .cancel ? ["emptied"] : []))
+    }
+
+    @Test(arguments: [false, true])
+    func quittingKeepsARecoveredDraftOnDiskAndOpensItAgainAtLaunch(_ emptied: Bool) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        _ = try await recoverRefused("kept through a quit", in: fixture)
+        let draft = try #require(fixture.recovered.first)
+        var asked = 0
+        draft.resolveUnsavedChanges = {
+            asked += 1
+            return .discard
+        }
+        draft.text = emptied ? "" : "kept through a quit, edited"
+        #expect(await fixture.workspace.prepareToTerminate())
+        #expect(asked == 0)
+        let expected = emptied ? "kept through a quit" : "kept through a quit, edited"
+        #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == [expected])
+        let relaunched = try await MarfaFixture(destination: .feed, relaunching: fixture)
+        await relaunched.library.recoveriesFinished()
+        #expect(relaunched.recovered.map(\.text) == [expected])
+    }
+
+    /// Another window cancels the quit after an emptied recovered draft agreed to it.
+    @Test(arguments: [true, false])
+    func aCanceledQuitKeepsAnEmptiedRecoveredDraft(_ keptOnDisk: Bool) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        if !keptOnDisk { try breakRecoveredDrafts(in: fixture) }
+        let create = try await recoverRefused("emptied, then a canceled quit", in: fixture)
+        let draft = try #require(fixture.recovered.first)
+        draft.text = ""
+        let file = fixture.root.appending(path: "Open.md")
+        try "open file".write(to: file, atomically: true, encoding: .utf8)
+        fixture.workspace.open(file)
+        let window = try #require(fixture.workspace.documents.first { $0.url != nil })
+        window.text = "open file, unsaved"
+        window.resolveUnsavedChanges = { .cancel }
+        #expect(await fixture.workspace.prepareToTerminate() == false)
+        #expect(fixture.recovered.contains { $0 === draft })
+        await fixture.library.recoveriesFinished()
+        if keptOnDisk {
+            #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == ["emptied, then a canceled quit"])
+        } else {
+            #expect(try await fixture.queued().contains { $0.id == create.id })
+        }
+        let relaunched = try await MarfaFixture(destination: .feed, relaunching: fixture)
+        await relaunched.library.recoveriesFinished()
+        #expect(relaunched.recovered.map(\.text) == ["emptied, then a canceled quit"])
+    }
+
+    @Test func aDraftThatCouldNotBeKeptOnDiskSaysSoAndKeepsItsWritesUntilItIs() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        try breakRecoveredDrafts(in: fixture)
+        let create = try await recoverRefused("not on disk yet", in: fixture)
+        let draft = try #require(fixture.recovered.first)
+        #expect(draft.error == PadMessage(text: "Marfa didn’t take this draft.",
+                                          hint: "Marfa refused it. PadPad couldn’t keep a copy on this Mac. Save it to keep it."))
+        fixture.library.recoverSoon()
+        await fixture.library.recoveriesFinished()
+        #expect(try await fixture.queued().contains { $0.id == create.id })
+        #expect(fixture.recovered.count == 1)
+        // Once the folder can be written, the next look keeps the draft, and only then do its writes leave the queue.
+        try FileManager.default.removeItem(at: fixture.workspace.recoveredDrafts.folder)
+        fixture.library.recoverSoon()
+        await fixture.library.recoveriesFinished()
+        #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == ["not on disk yet"])
+        #expect(draft.error == PadMessage(text: "Marfa didn’t take this draft.", hint: "Marfa refused it. Save it to keep it."))
+        fixture.library.recoverSoon()
+        await fixture.library.recoveriesFinished()
+        #expect(try await fixture.queued().contains { $0.id == create.id } == false)
+        #expect(fixture.recovered.count == 1)
     }
 
     @Test func aDraftMarfaDidNotTakeIsKeptOnDiskAndOpensAgainAtLaunch() async throws {

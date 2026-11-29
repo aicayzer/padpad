@@ -14,7 +14,7 @@ final class PadWorkspace {
     let folderAccess: PadFolderAccess
     /// The files the quick pad saved, for History.
     let recentPads: PadRecentPads
-    /// The drafts opened with text Marfa didn't take, kept until the person saves, discards or empties each.
+    /// The drafts opened with text Marfa didn't take, kept until the person saves or discards each.
     let recoveredDrafts: PadRecoveredDrafts
     private(set) var documents: [PadDocument] = []
     private var focusedDocument: PadDocument
@@ -72,10 +72,11 @@ final class PadWorkspace {
 
     /// Shows again the text of writes Marfa didn't take. The quick pad keeps text that is still its own; any other
     /// text opens in a draft window of its own, never over the quick pad's text, saying why, and is kept on disk until
-    /// the person saves, discards or empties it. True once the draft is on disk, so the writes leave the queue; a crash
-    /// before then leaves them, and the next look shows the same draft, never a second window. False while PadPad
-    /// quits, resets or can't keep it, so it is shown at a later look or the next launch. A draft that can't be kept
-    /// still opens, and its writes leave the queue when the person decides.
+    /// the person saves it as a file or discards it. True once the draft is on disk, so the writes leave the queue; a
+    /// crash before then leaves them, and the next look shows the same draft, never a second window. False while PadPad
+    /// quits or resets, so it is shown at a later look or the next launch, and while it can't be kept on disk: the
+    /// draft still opens and says so, and its writes stay in the queue, and the quick pad keeps them, until a later
+    /// look keeps it or the person decides.
     func recover(_ recovery: PadMarfaRecovery) -> Bool {
         guard !isTransitioning, !isTerminating else { return false }
         if let kept = quickPad.takeMarfaFailure(recovery) { return kept }
@@ -88,39 +89,42 @@ final class PadWorkspace {
         let format = quickPad.drafts.format == .rtf ? PadFormat.md : quickPad.drafts.format
         let draft = PadRecoveredDraft(id: recovery.id, writes: recovery.writes.sorted(), title: recovery.title,
                                       text: text, format: format.rawValue, reason: recovery.failure.reason, date: .now)
+        let window = documents.first { $0.recoveredDraft?.id == draft.id } ?? open(draft)
+        guard keep(window.recoveredDraft ?? draft, shownIn: window) else { return false }
+        quickPad.marfaTextShownElsewhere(recovery.writes)
+        return true
+    }
+
+    /// Writes the draft a window shows to disk, and says in the window whether it could. A failure is always said;
+    /// success replaces only what the draft said before.
+    private func keep(_ draft: PadRecoveredDraft, shownIn window: PadDocument) -> Bool {
         let kept = (try? recoveredDrafts.keep(draft)) != nil
-        if !documents.contains(where: { $0.recoveredDraftID == draft.id }) { open(draft) }
-        if kept { quickPad.marfaTextShownElsewhere(recovery.writes) }
+        let message = PadMessage.recoveredDraft(reason: draft.reason, kept: kept)
+        if window.error != message, !kept || window.error?.text == message.text { window.error = message }
         return kept
     }
 
     /// Opens again every draft kept with text Marfa didn't take, as when it first opened. The app calls it once at
     /// launch, before the library starts.
     func restoreRecoveredDrafts() {
-        for draft in recoveredDrafts.all() where !documents.contains(where: { $0.recoveredDraftID == draft.id }) {
+        for draft in recoveredDrafts.all() where !documents.contains(where: { $0.recoveredDraft?.id == draft.id }) {
             open(draft)
         }
     }
 
-    private func open(_ draft: PadRecoveredDraft) {
+    @discardableResult
+    private func open(_ draft: PadRecoveredDraft) -> PadDocument {
         let document = PadDocument(defaults: defaults, defaultFolder: quickPad.folder,
                                    presentsWindow: presentsWindows, role: .file, drafts: quickPad.drafts,
                                    editingShortcuts: quickPad.editingShortcuts, presentAlert: presentAlert)
         document.appSettings = settings
         document.workspace = self
-        let format = PadFormat(rawValue: draft.format).flatMap { $0 == .rtf ? nil : $0 } ?? .md
-        document.replaceDraft(format: format, text: draft.text)
-        document.savedText = ""
-        if let title = draft.title, !title.isEmpty, draft.text != title, let name = try? PadFilename.validatedStem(title) {
-            document.pendingName = name
-        }
-        document.error = PadMessage(text: "Marfa didn’t take this draft.", hint: "\(draft.reason) Save it to keep it.")
-        document.recoveredDraftID = draft.id
-        document.recoveredWrites = Set(draft.writes)
+        document.showRecoveredDraft(draft)
         documents.append(document)
         settings.hasFileWindows = true
         focusedDocument = document
         document.show()
+        return document
     }
 
     var activeDocument: PadDocument { focusedDocument }

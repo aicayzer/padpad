@@ -68,11 +68,9 @@ final class PadDocument {
     @ObservationIgnored var marfaPause: any PadTypingPause = PadTimedPause()
     /// The last send or read in the chain each Marfa step waits its turn in.
     @ObservationIgnored var marfaSending: Task<Bool, Never>?
-    /// For a draft opened with text Marfa didn't take, the file `PadRecoveredDrafts` keeps it in until the person
-    /// saves, discards or empties it.
-    @ObservationIgnored var recoveredDraftID: String?
-    /// The writes whose text that draft shows.
-    @ObservationIgnored var recoveredWrites: Set<String> = []
+    /// For a draft opened with text Marfa didn't take, the draft as `PadRecoveredDrafts` keeps it on disk until the
+    /// person saves it as a file or discards it.
+    @ObservationIgnored var recoveredDraft: PadRecoveredDraft?
     var isActive = false
     var settingsPresented = false
     var showSettings: @MainActor () -> Void = {}

@@ -335,14 +335,38 @@ extension PadDocument {
         if !link.rejoining { marfaLink = nil }
     }
 
-    /// The person saved, discarded or emptied a draft PadPad opened with text Marfa didn't take, so its kept copy goes,
-    /// and its writes leave the queue even if the copy never reached the disk.
+    /// Shows a draft opened with text Marfa didn't take, as it is kept on disk.
+    func showRecoveredDraft(_ draft: PadRecoveredDraft) {
+        let format = PadFormat(rawValue: draft.format).flatMap { $0 == .rtf ? nil : $0 } ?? .md
+        replaceDraft(format: format, text: draft.text)
+        savedText = ""
+        pendingName = nil
+        if let title = draft.title, !title.isEmpty, draft.text != title, let name = try? PadFilename.validatedStem(title) {
+            pendingName = name
+        }
+        error = .recoveredDraft(reason: draft.reason, kept: true)
+        recoveredDraft = draft
+    }
+
+    /// The person saved a draft PadPad opened with text Marfa didn't take as a file, or discarded it, so its kept copy
+    /// goes, and its writes leave the queue even if the copy never reached the disk. Nothing else deletes it.
     func forgetRecoveredDraft() {
-        guard let id = recoveredDraftID else { return }
-        workspace?.recoveredDrafts.remove(id)
-        workspace?.marfa.settle(recoveredWrites)
-        recoveredDraftID = nil
-        recoveredWrites = []
+        guard let draft = recoveredDraft else { return }
+        workspace?.recoveredDrafts.remove(draft.id)
+        workspace?.marfa.settle(Set(draft.writes))
+        recoveredDraft = nil
+    }
+
+    /// A draft opened with text Marfa didn't take stays on disk through a quit, with the text it shows now, and opens
+    /// again at launch. True when quitting without asking loses nothing it shows: it is on disk now, or it shows
+    /// nothing beyond what is already on disk or still in the queue. False leaves the usual decision.
+    func keepsRecoveredDraftThroughQuit() -> Bool {
+        guard let draft = recoveredDraft, let drafts = workspace?.recoveredDrafts else { return false }
+        let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let current = blank || text == draft.text ? draft : draft.editing(text, title: pendingName)
+        guard (try? drafts.keep(current)) != nil else { return current == draft }
+        recoveredDraft = current
+        return true
     }
 
     /// Saves to Marfa: Feed moves the item to the library, Library sends now. Both confirm.

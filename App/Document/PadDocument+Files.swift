@@ -476,10 +476,7 @@ extension PadDocument {
     }
 
     func finishCurrent(retainingDocument: Bool = false) -> Bool {
-        guard isDirty else {
-            forgetEmptiedRecoveredDraft()
-            return true
-        }
+        guard isDirty else { return true }
         // Hiding a draft kept in Marfa queues its text. Other transitions flush first, so a draft still dirty here
         // didn't reach the copy and gets the usual decision.
         if keepsInMarfa, retainingDocument {
@@ -509,16 +506,11 @@ extension PadDocument {
         return true
     }
 
-    /// A draft opened with text Marfa didn't take that the person emptied closes without asking, so emptying it was
-    /// their decision.
-    private func forgetEmptiedRecoveredDraft() {
-        if text.isEmpty { forgetRecoveredDraft() }
-    }
-
     func canTerminate() -> Bool {
         guard !isBusy else { return false }
         operation = .transition
         defer { operation = nil }
+        if keepsRecoveredDraftThroughQuit() { return true }
         return finishCurrent()
     }
 
@@ -555,8 +547,13 @@ extension PadDocument {
                 text = savedText
                 forgetRecoveredDraft()
             }
-        } else {
-            forgetEmptiedRecoveredDraft()
+        } else if recoveredDraft != nil {
+            // An emptied draft still keeps the text Marfa didn't take on disk, so only the person deletes it.
+            let decision: PadUnsavedChangesDecision
+            if let resolveUnsavedChanges { decision = resolveUnsavedChanges() }
+            else { decision = await confirmDiscardRecoveredDraft() }
+            guard decision == .discard else { show(); return }
+            forgetRecoveredDraft()
         }
         isActive = false
         markdownEditor?.allowsFocus = false
@@ -678,6 +675,23 @@ extension PadDocument {
                 case .alertSecondButtonReturn: continuation.resume(returning: .discard)
                 default: continuation.resume(returning: .cancel)
                 }
+            }
+        }
+    }
+
+    private func confirmDiscardRecoveredDraft() async -> PadUnsavedChangesDecision {
+        let alert = NSAlert()
+        alert.messageText = "Discard this draft?"
+        alert.informativeText = "PadPad still keeps the text Marfa didn’t take. If you discard the draft, that text is deleted."
+        alert.addButton(withTitle: "Discard")
+        alert.buttons.first?.hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        guard let parent = dialogParent else {
+            return alert.runModal() == .alertFirstButtonReturn ? .discard : .cancel
+        }
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: parent) { response in
+                continuation.resume(returning: response == .alertFirstButtonReturn ? .discard : .cancel)
             }
         }
     }

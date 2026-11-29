@@ -4,7 +4,8 @@ import Foundation
 struct PadRecoveredDraft: Codable, Equatable, Sendable {
     /// The first of the writes whose text it holds, so showing the same writes again finds the same draft.
     let id: String
-    /// Every write whose text it holds, which leave the queue once the person saves, discards or empties it.
+    /// Every write whose text it holds, which leave the queue once it is on disk, or once the person saves or
+    /// discards it.
     let writes: [String]
     /// The title the writes carried, which names the draft when it isn't the text's first line.
     let title: String?
@@ -14,12 +15,26 @@ struct PadRecoveredDraft: Codable, Equatable, Sendable {
     /// Why Marfa didn't take it, in a sentence that follows "Marfa didn't take this draft."
     let reason: String
     let date: Date
+
+    /// The same draft holding the text the person edited it to.
+    func editing(_ text: String, title: String?) -> PadRecoveredDraft {
+        PadRecoveredDraft(id: id, writes: writes, title: title, text: text, format: format, reason: reason, date: date)
+    }
 }
 
-/// Keeps every draft PadPad opened with text Marfa didn't take, one file each, until the person saves, discards or
-/// empties it. Its writes leave the queue once its file is written, or once the person decides, so a crash or quit
-/// never loses the text: at launch every draft kept here opens again. This is not an archive: a draft leaves as soon
-/// as the person decides.
+extension PadMessage {
+    /// What a draft opened with text Marfa didn't take says, and whether PadPad could keep it on disk.
+    static func recoveredDraft(reason: String, kept: Bool) -> PadMessage {
+        PadMessage(text: "Marfa didn’t take this draft.",
+                   hint: kept ? "\(reason) Save it to keep it."
+                       : "\(reason) PadPad couldn’t keep a copy on this Mac. Save it to keep it.")
+    }
+}
+
+/// Keeps every draft PadPad opened with text Marfa didn't take, one file each, until the person saves it as a file or
+/// discards it. Its writes leave the queue only once its file is written, or once the person decides, so a crash or
+/// quit never loses the text: at launch every draft kept here opens again. This is not an archive: a draft leaves as
+/// soon as the person decides.
 @MainActor
 final class PadRecoveredDrafts {
     let folder: URL

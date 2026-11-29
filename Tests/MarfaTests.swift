@@ -1100,11 +1100,93 @@ import Testing
     @Test(arguments: [true, false])
     func aDamagedCopyIsSetAsideAndHydratedBeforeItSends(_ keptEverything: Bool) async throws {
         let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged],
-                                             setAsideKeepsEverything: keptEverything)
+                                             setAside: .init(keptEverything: keptEverything, held: 0, recordUnread: 0))
         defer { fixture.cleanUp() }
         try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
         #expect(fixture.log.all == ["open failed", "set aside", "open", "hydrate", "drain"])
-        #expect(fixture.pad.error == PadMarfaProblem.copySetAside(keptEverything: keptEverything).message)
+        #expect(fixture.pad.error == PadMarfaProblem.copySetAside(keptEverything: keptEverything, waiting: 0).message)
+    }
+
+    @Test func writesHeldForWantOfAnInstanceAreReleasedWhenTheInstanceIsTheRecordedOne() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged],
+                                             setAside: .init(keptEverything: true, held: 2, recordUnread: 1),
+                                             recordedInstance: "instance-1")
+        defer { fixture.cleanUp() }
+        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
+        #expect(fixture.log.all == ["open failed", "set aside", "open", "hydrate", "release", "drain"])
+        // Writes held for an unread record wait for a person, and the message counts them.
+        #expect(fixture.library.problem == .copySetAside(keptEverything: true, waiting: 1))
+        #expect(fixture.pad.error == PadMarfaProblem.copySetAside(keptEverything: true, waiting: 1).message)
+        #expect(fixture.settings.lastInstance == "instance-1")
+    }
+
+    @Test(arguments: [nil, "instance-0"] as [String?])
+    func writesHeldForWantOfAnInstanceWaitUnlessTheInstanceIsKnownToMatch(_ recorded: String?) async throws {
+        let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged],
+                                             setAside: .init(keptEverything: true, held: 2, recordUnread: 1),
+                                             recordedInstance: recorded)
+        defer { fixture.cleanUp() }
+        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
+        #expect(fixture.log.all == ["open failed", "set aside", "open", "hydrate", "drain"])
+        #expect(fixture.pad.error == PadMarfaProblem.copySetAside(keptEverything: true, waiting: 3).message)
+        #expect(fixture.settings.lastInstance == "instance-1")
+        #expect(fixture.settings.instanceChanged == (recorded != nil))
+    }
+
+    @Test func aStoreThatOnceFollowedAnotherInstanceReleasesNothing() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged],
+                                             setAside: .init(keptEverything: true, held: 2, recordUnread: 0),
+                                             recordedInstance: "instance-1", instanceChanged: true)
+        defer { fixture.cleanUp() }
+        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
+        #expect(fixture.log.count("release") == 0)
+        #expect(fixture.pad.error == PadMarfaProblem.copySetAside(keptEverything: true, waiting: 2).message)
+    }
+
+    @Test func theSetAsideMessageSaysWhatWasKeptAndWhatWaits() {
+        #expect(PadMarfaProblem.copySetAside(keptEverything: true, waiting: 0).message.hint
+            == "Your unsent changes were kept.")
+        #expect(PadMarfaProblem.copySetAside(keptEverything: true, waiting: 1).message.hint
+            == "1 unsent change can’t be sent from PadPad. It stays on this Mac.")
+        #expect(PadMarfaProblem.copySetAside(keptEverything: true, waiting: 3).message.hint
+            == "3 unsent changes can’t be sent from PadPad. They stay on this Mac.")
+        #expect(PadMarfaProblem.copySetAside(keptEverything: false, waiting: 0).message.hint
+            == "Some unsent changes couldn’t be read. The damaged copy is still on this Mac.")
+        #expect(PadMarfaProblem.copySetAside(keptEverything: false, waiting: 2).message.hint
+            == "Some unsent changes couldn’t be read, and 2 unsent changes can’t be sent from PadPad. "
+            + "The damaged copy is still on this Mac.")
+    }
+
+    @Test func aFailedHydrationAfterASetAsideIsTriedAgainAndThenSends() async throws {
+        let failure = MarfaError.serverTooOld(served: "0.1", oldest: "0.2", message: "")
+        let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged],
+                                             hydrateFailures: [failure, failure])
+        defer { fixture.cleanUp() }
+        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
+        #expect(fixture.log.all == ["open failed", "set aside", "open", "hydrate failed", "hydrate failed", "hydrate",
+                                    "drain"])
+        #expect(fixture.pad.error == PadMarfaProblem.copySetAside(keptEverything: true, waiting: 0).message)
+    }
+
+    @Test func turningMarfaOnWhileKeptWritesDrainCancelsTheDrain() async throws {
+        let fixture = try await MarfaFixture(destination: .off, unsent: (pads: 1, writes: 2), drain: .blocksFirst)
+        defer { fixture.cleanUp() }
+        try await waitUntil("the kept writes to start draining") { fixture.log.all.contains("drain") }
+        fixture.settings.destination = .feed
+        try await waitUntil("the copy to open") { fixture.library.copy != nil }
+        #expect(Array(fixture.log.all.prefix(5)) == ["unsent", "open", "drain", "drain canceled", "open"])
+    }
+
+    @Test func theOffDrainHandsItsAnswersToThePad() async throws {
+        let fixture = try await MarfaFixture(destination: .off, unsent: (pads: 1, writes: 1), drain: .real,
+                                             before: { fake in
+            _ = try await fake.copy.items.create(Draft(type: "core.note", properties: ["body": .string("kept")],
+                                                       tags: ["pad"], tier: .feed))
+        })
+        defer { fixture.cleanUp() }
+        let write = try #require(fixture.creates.first?.id)
+        try await waitUntil("the drain's answer to reach the pad") { fixture.answers.contains(write) }
+        #expect(fixture.fake.writes.first { $0.id == write }?.verdict == .accepted)
     }
 
     @Test func aCopyStillDamagedAfterSettingItAsideSaysSo() async throws {
@@ -1186,7 +1268,8 @@ final class ScriptedSignIns: PadSignIns {
     }
 }
 
-/// What the library did to the store, in order: "unsent", "set aside", "open", "open failed", "hydrate", "drain".
+/// What the library did to the store, in order: "unsent", "set aside", "open", "open failed", "hydrate",
+/// "hydrate failed", "release", "drain".
 final class EventLog: Sendable {
     private let events = Mutex<[String]>([])
 
@@ -1200,7 +1283,7 @@ final class ScriptedStore: Sendable {
     private struct State {
         var unsent = (pads: 0, writes: 0)
         var removed = false
-        var keepsEverything = true
+        var setAside = PadMarfaLibrary.SetAsideOutcome(keptEverything: true, held: 0, recordUnread: 0)
     }
 
     private let state = Mutex(State())
@@ -1210,9 +1293,9 @@ final class ScriptedStore: Sendable {
         self.log = log
     }
 
-    var keepsEverything: Bool {
-        get { state.withLock { $0.keepsEverything } }
-        set { state.withLock { $0.keepsEverything = newValue } }
+    var setAside: PadMarfaLibrary.SetAsideOutcome {
+        get { state.withLock { $0.setAside } }
+        set { state.withLock { $0.setAside = newValue } }
     }
 
     var unsent: (pads: Int, writes: Int) {
@@ -1232,7 +1315,7 @@ final class ScriptedStore: Sendable {
             },
             setAside: { [self] _ in
                 log.record("set aside")
-                return keepsEverything
+                return setAside
             })
     }
 }
@@ -1338,7 +1421,7 @@ struct MarfaFixture {
         let log = log
         store = ScriptedStore(log: log)
         store.unsent = unsent
-        store.keepsEverything = setAsideKeepsEverything
+        store.setAside = setAside
         let failures = Mutex(openFailures)
         let hydrationFailures = Mutex(hydrateFailures)
         let blocked = Mutex(drain == .blocksFirst)
@@ -1401,6 +1484,7 @@ struct MarfaFixture {
             return deliver?(heard) ?? []
         }
         pad.marfaPause = pause
+        try await before?(fake)
         library.start()
         guard signedIn, !failLookup, destination != .off, hydrates else { return }
         _ = await library.workingCopy()

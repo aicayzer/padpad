@@ -43,6 +43,15 @@ final class PadMarfaSettings {
     private(set) var tags: [String]
     /// Properties set on every new pad's item. PadPad's own title and body win over these.
     private(set) var properties: JSONObject
+    /// The instance the copy was last hydrated from. A copy set aside without saying its instance holds writes made for
+    /// this one.
+    var lastInstance: String? {
+        didSet { defaults.set(lastInstance, forKey: Keys.lastInstance) }
+    }
+    /// The copy was once hydrated from another instance than before, so its queue may hold writes made for an earlier one.
+    var instanceChanged: Bool {
+        didSet { defaults.set(instanceChanged, forKey: Keys.instanceChanged) }
+    }
     /// The tag that marks an item as one of PadPad's pads. PadPad lists and reopens only items that carry it, adds it
     /// to every pad it creates, and never removes it. Changing it affects new pads and listings, not existing items.
     /// It is never empty. Set it with `setTag(_:)`.
@@ -57,7 +66,9 @@ final class PadMarfaSettings {
         static let tags = "pad.marfa.tags"
         static let properties = "pad.marfa.properties"
         static let tag = "pad.marfa.tag"
-        static let all = [destination, server, type, tags, properties, tag]
+        static let lastInstance = "pad.marfa.lastInstance"
+        static let instanceChanged = "pad.marfa.instanceChanged"
+        static let all = [destination, server, type, tags, properties, tag, lastInstance, instanceChanged]
     }
 
     init(defaults: UserDefaults) {
@@ -70,6 +81,8 @@ final class PadMarfaSettings {
         properties = defaults.string(forKey: Keys.properties).flatMap { try? JSONObject(json: $0) } ?? [:]
         let storedTag = defaults.string(forKey: Keys.tag)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         tag = storedTag.isEmpty ? Self.defaultTag : storedTag
+        lastInstance = defaults.string(forKey: Keys.lastInstance)
+        instanceChanged = defaults.bool(forKey: Keys.instanceChanged)
     }
 
     /// The server as an address PadPad can sign in to, or nil while there is none.
@@ -109,6 +122,12 @@ final class PadMarfaSettings {
     /// The tags a new pad's item is created with: PadPad's tag first, then the default tags, each once.
     var createTags: [String] { Self.cleaned([tag] + tags) }
 
+    /// Forgets what PadPad knew of the copy's instance, once the copy is removed.
+    func forgetInstance() {
+        lastInstance = nil
+        instanceChanged = false
+    }
+
     /// Restores every Marfa setting. Reset App signs out first.
     func reset() {
         destination = .off
@@ -117,6 +136,7 @@ final class PadMarfaSettings {
         tags = []
         properties = [:]
         tag = Self.defaultTag
+        forgetInstance()
         for key in Keys.all { defaults.removeObject(forKey: key) }
     }
 

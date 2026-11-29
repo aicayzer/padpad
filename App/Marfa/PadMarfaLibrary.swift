@@ -13,8 +13,9 @@ enum PadMarfaProblem: Equatable {
     /// The copy on this Mac can't be opened, even after setting it aside.
     case storeDamaged
     /// The copy on this Mac was damaged, so PadPad set it aside and made a new one. `keptEverything` is false when
-    /// some unsent writes couldn't be read; they stay in the copy set aside.
-    case copySetAside(keptEverything: Bool)
+    /// some unsent writes couldn't be read; they stay in the copy set aside. `waiting` counts the writes the new copy
+    /// holds but can't send until a person releases them.
+    case copySetAside(keptEverything: Bool, waiting: Int)
     /// The sign-in can't write the pads' type, or the server doesn't know it.
     case typeNotAllowed
     /// The server refused a pad's last change. The pad keeps its text.
@@ -45,9 +46,8 @@ enum PadMarfaProblem: Equatable {
         case .serverTooOld: PadMessage(text: "This Marfa needs an update to work with PadPad.", hint: "Your pads are kept on this Mac.")
         case .signedOut: PadMessage(text: "PadPad is signed out of Marfa.", hint: "Sign in again to send your pads.")
         case .storeDamaged: PadMessage(text: "PadPad can’t open its copy of Marfa.", hint: "Your pads are kept on this Mac.")
-        case .copySetAside(true): PadMessage(text: "PadPad replaced a damaged copy of Marfa.", hint: "Your unsent changes were kept.")
-        case .copySetAside(false): PadMessage(text: "PadPad replaced a damaged copy of Marfa.",
-                                              hint: "Some unsent changes couldn’t be read. The damaged copy is still on this Mac.")
+        case .copySetAside(let keptEverything, let waiting):
+            PadMessage(text: "PadPad replaced a damaged copy of Marfa.", hint: Self.setAsideHint(keptEverything, waiting))
         case .typeNotAllowed: PadMessage(text: "PadPad can’t keep pads as this type.", hint: "Choose another type in Settings.")
         case .refused: PadMessage(text: "Marfa didn’t accept this pad’s last change.", hint: "Your text is still here.")
         case .unavailable: PadMessage(text: "PadPad can’t reach Marfa right now.", hint: "Your pads are kept on this Mac.")
@@ -125,11 +125,21 @@ final class PadMarfaLibrary {
         let remove: @Sendable () async throws -> Void
     }
 
+    /// What setting a damaged store aside kept.
+    struct SetAsideOutcome: Sendable, Equatable {
+        /// Whether the new store holds every unsent write of the damaged one.
+        var keptEverything: Bool
+        /// Writes held because the damaged store didn't say which instance it was built from.
+        var held: Int
+        /// Writes held because a record that decides how each is sent couldn't be read. Only a person releases these.
+        var recordUnread: Int
+    }
+
     /// The store's unsent writes, its removal and setting it aside, which tests can follow.
     struct StoreFiles: Sendable {
         var unsent: @Sendable (URL) async throws -> Unsent
-        /// Sets a damaged store aside and makes a new one with the writes it could read. True when it read them all.
-        var setAside: @Sendable (URL) async throws -> Bool
+        /// Sets a damaged store aside and makes a new one with the writes it could read.
+        var setAside: @Sendable (URL) async throws -> SetAsideOutcome
 
         static let system = StoreFiles(
             unsent: { store in
@@ -143,7 +153,8 @@ final class PadMarfaLibrary {
             },
             setAside: { store in
                 let setAside = try await WorkingCopy.setAsideDamaged(store: store)
-                return setAside.whole && setAside.unread == 0
+                return SetAsideOutcome(keptEverything: setAside.whole && setAside.unread == 0, held: Int(setAside.held),
+                                recordUnread: Int(setAside.recordUnread))
             })
     }
 
@@ -190,8 +201,13 @@ final class PadMarfaLibrary {
     @ObservationIgnored private(set) var switching: Task<Void, Never>?
     /// A store just set aside holds no copy, so it sends what it carried only once hydrated.
     @ObservationIgnored private var drainsAfterHydrating = false
+    /// What the set-aside of the open copy's store kept, until a hydration says which instance it holds.
+    @ObservationIgnored private var setAside: SetAsideOutcome?
     @ObservationIgnored private var following: [Task<Void, Never>] = []
     @ObservationIgnored private var hydrating: Task<Void, Never>?
+    /// Hydrates again after a failure, waiting longer after each one.
+    @ObservationIgnored private var hydrationRetry: Task<Void, Never>?
+    @ObservationIgnored private var hydrationFailures = 0
     @ObservationIgnored private var generation = 0
 
     static var defaultStore: URL {
@@ -258,7 +274,7 @@ final class PadMarfaLibrary {
         let files = files
         opening = Task { [weak self] in
             do {
-                var setAside: Bool?
+                var setAside: SetAsideOutcome?
                 let copy: WorkingCopy
                 do {
                     copy = try await opener(store, server)
@@ -271,7 +287,7 @@ final class PadMarfaLibrary {
                     await copy.close()
                     return nil
                 }
-                self.didOpen(copy, keptEverything: setAside)
+                self.didOpen(copy, setAside: setAside)
                 return copy
             } catch {
                 guard let self, self.generation == generation else { return nil }
@@ -286,7 +302,6 @@ final class PadMarfaLibrary {
     /// and no following. A closed copy tells no changes, so the drain's report carries the answers, and the copy forgets
     /// those the pad has handled before it closes. Closing the library cancels the drain; what it didn't send stays.
     private func drainKeptWrites(with server: Server, generation: Int) {
-        guard !drainsAfterHydrating else { return }
         let store = store
         let opener = opener
         let drainer = drainer
@@ -359,8 +374,8 @@ final class PadMarfaLibrary {
         return await opening?.value
     }
 
-    /// `keptEverything` is set when the copy opened on a store made by setting a damaged one aside.
-    private func didOpen(_ copy: WorkingCopy, keptEverything: Bool?) {
+    /// `setAside` is set when the copy opened on a store made by setting a damaged one aside.
+    private func didOpen(_ copy: WorkingCopy, setAside: SetAsideOutcome?) {
         self.copy = copy
         let changes = copy.changes()
         let updates = copy.updates()
@@ -378,9 +393,11 @@ final class PadMarfaLibrary {
                 }
             },
         ]
-        if let keptEverything {
+        if let setAside {
+            self.setAside = setAside
             drainsAfterHydrating = true
-            problem = .copySetAside(keptEverything: keptEverything)
+            problem = .copySetAside(keptEverything: setAside.keptEverything,
+                                    waiting: setAside.held + setAside.recordUnread)
         }
         hydrate()
         drainSoon()
@@ -426,28 +443,77 @@ final class PadMarfaLibrary {
         return SystemPadSignIns.lacks(settings.type, in: scopes)
     }
 
+    /// Hydrates the copy, unless a hydration is running. A failed one is tried again, further apart each time, until
+    /// one succeeds: a copy never hydrated tries nothing itself after a failure that won't mend by waiting, and a
+    /// store just set aside sends nothing until it is hydrated.
     private func hydrate() {
         guard hydrating == nil, let copy else { return }
+        hydrationRetry?.cancel()
+        hydrationRetry = nil
         let types = heldTypes
         let hydrator = hydrator
+        let generation = generation
         hydrating = Task { [weak self] in
             do {
-                try await hydrator(copy, types)
-                self?.hasHydrated = true
-                if self?.drainsAfterHydrating == true {
-                    self?.drainsAfterHydrating = false
-                    self?.drainSoon()
-                }
-                self?.onHydrate?()
+                let instance = try await hydrator(copy, types)
+                guard let self, self.generation == generation else { return }
+                self.hydrating = nil
+                await self.hydrated(copy, from: instance)
             } catch {
-                if let found = PadMarfaProblem(error) { self?.problem = found }
+                guard let self, self.generation == generation else { return }
+                self.hydrating = nil
+                let found = PadMarfaProblem(error)
+                if let found { self.problem = found }
+                // A refused sign-in waits for the person to sign in again.
+                if found != .signedOut { self.retryHydration(generation: generation) }
             }
-            self?.hydrating = nil
         }
     }
 
-    /// Asks the copy to send what its queue holds, without waiting. The copy drains again by itself when the server
-    /// answers after it couldn't.
+    private func retryHydration(generation: Int) {
+        let delay = retryDelay(hydrationFailures)
+        hydrationFailures += 1
+        hydrationRetry = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, self.generation == generation else { return }
+            self.hydrationRetry = nil
+            self.hydrate()
+        }
+    }
+
+    /// Releases what a set-aside held for want of an instance when PadPad knows the copy holds the same one, then
+    /// sends what the queue holds and lets the pad send what waited for the type.
+    private func hydrated(_ copy: WorkingCopy, from instance: String?) async {
+        hasHydrated = true
+        hydrationFailures = 0
+        let recorded = settings.lastInstance
+        if let instance {
+            if let recorded, recorded != instance { settings.instanceChanged = true }
+            settings.lastInstance = instance
+        }
+        if let kept = setAside {
+            setAside = nil
+            // The damaged store didn't say its instance, but PadPad recorded the one this store was built from. Only
+            // when that is the instance now, and the store never held writes for another, do they go to the server
+            // they were made for. Writes held for an unread record wait for a person.
+            var held = kept.held
+            if held > 0, let instance, instance == recorded, !settings.instanceChanged,
+               let released = try? await releaser(copy, .instanceChanged) {
+                held = max(0, held - Int(released))
+            }
+            // Said again, since a failed hydration may have replaced the message.
+            if self.copy === copy {
+                problem = .copySetAside(keptEverything: kept.keptEverything, waiting: held + kept.recordUnread)
+            }
+        }
+        guard self.copy === copy else { return }
+        drainsAfterHydrating = false
+        drainSoon()
+        onHydrate?()
+    }
+
+    /// Asks the copy to send what its queue holds, without waiting, and hands the drain's answers to the pad. The copy
+    /// drains again by itself when the server answers after it couldn't.
     func drainSoon() {
         guard let copy, !drainsAfterHydrating else { return }
         guard drainTask == nil else {
@@ -553,6 +619,7 @@ final class PadMarfaLibrary {
             problem = PadMarfaProblem(error) ?? .unavailable
             return .failed
         }
+        settings.forgetInstance()
         problem = nil
         onSignedOut?()
         return .signedOut
@@ -579,6 +646,11 @@ final class PadMarfaLibrary {
         following = []
         hydrating?.cancel()
         hydrating = nil
+        hydrationRetry?.cancel()
+        hydrationRetry = nil
+        hydrationFailures = 0
+        drainsAfterHydrating = false
+        setAside = nil
         self.copy = nil
         hasHydrated = false
         await copy?.close()

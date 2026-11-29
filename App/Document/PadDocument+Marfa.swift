@@ -1,0 +1,343 @@
+import Foundation
+import Marfa
+
+/// Waits for a pause in typing before the quick pad sends its text. Tests fire it by hand.
+@MainActor
+protocol PadTypingPause: AnyObject {
+    /// Runs `action` once typing pauses, replacing an action still waiting.
+    func restart(_ action: @escaping @MainActor () -> Void)
+    func cancel()
+}
+
+@MainActor
+final class PadTimedPause: PadTypingPause {
+    private let delay: Duration
+    private var waiting: Task<Void, Never>?
+
+    init(delay: Duration = .seconds(1)) {
+        self.delay = delay
+    }
+
+    func restart(_ action: @escaping @MainActor () -> Void) {
+        waiting?.cancel()
+        let delay = delay
+        waiting = Task {
+            do { try await Task.sleep(for: delay) } catch { return }
+            action()
+        }
+    }
+
+    func cancel() {
+        waiting?.cancel()
+        waiting = nil
+    }
+}
+
+/// What a pad sends: its title and its text.
+struct PadMarfaText: Equatable {
+    var title: String
+    var body: String
+}
+
+/// The item a quick-pad draft is kept in, and what PadPad last sent to it.
+@MainActor
+final class PadMarfaLink {
+    /// Nil until the first text is queued.
+    var itemID: String?
+    /// The item's version the pad's text was typed on. Edits on any other version are sent as read on this one,
+    /// so the server merges them.
+    var typedOn: Int64 = 0
+    var sent: PadMarfaText?
+    var tier: Tier
+    /// The item left the copy, by a delete elsewhere. PadPad stops sending to it.
+    var deletedElsewhere = false
+    /// The server refused a write. PadPad stops sending until the person saves again.
+    var refused = false
+    /// A conflict moved PadPad's text to a copy the server made, which this copy hasn't read yet.
+    var awaitingCopy = false
+    /// The type the item was created with. Changing the setting affects new pads only.
+    let type: String
+
+    init(type: String, tier: Tier) {
+        self.type = type
+        self.tier = tier
+    }
+}
+
+// Keeping quick-pad drafts in Marfa. Every write lands in the working copy's queue at once, so typing, closing,
+// clearing and quitting never wait on the network.
+extension PadDocument {
+    /// Whether this draft is kept in Marfa: a quick-pad draft with no file, in Markdown or plain text, with a
+    /// destination chosen and a sign-in kept. RTF stays on this Mac.
+    var keepsInMarfa: Bool {
+        isQuickPad && url == nil && currentFormat != .rtf && marfa?.keepsPads == true
+    }
+
+    /// The item's title: the pad's name if renamed, otherwise its first line without Markdown heading marks.
+    var marfaTitle: String {
+        if let pendingName, !pendingName.isEmpty { return String(pendingName.prefix(Self.marfaTitleLimit)) }
+        let line = text.split(whereSeparator: \.isNewline).lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        let title = currentFormat == .md
+            ? line.replacing(/^#{1,6}[ \t]+/, with: "").trimmingCharacters(in: .whitespaces)
+            : line
+        return String(title.prefix(Self.marfaTitleLimit))
+    }
+
+    private static var marfaTitleLimit: Int { 120 }
+
+    /// Sends the text after a pause in typing. Called for every change to `text`.
+    func scheduleMarfaSend() {
+        guard keepsInMarfa else { return }
+        marfaPause.restart { [weak self] in self?.queueMarfaSend() }
+    }
+
+    /// Queues the text now, after any send before it. `tier` moves the item there. Nil when there is nothing to
+    /// send: the pad isn't kept in Marfa, or it has no item and no text.
+    @discardableResult
+    func queueMarfaSend(tier: Tier? = nil) -> Task<Bool, Never>? {
+        marfaPause.cancel()
+        guard keepsInMarfa, let marfa else { return nil }
+        let snapshot = PadMarfaText(title: marfaTitle, body: text)
+        let link: PadMarfaLink
+        if let marfaLink {
+            link = marfaLink
+        } else {
+            guard !snapshot.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let destination = marfa.settings.destination.tier else { return nil }
+            link = PadMarfaLink(type: marfa.settings.type, tier: tier ?? destination)
+            marfaLink = link
+        }
+        return enqueueMarfa { document in await document.send(snapshot, on: link, tier: tier, through: marfa) }
+    }
+
+    /// Queues what typing left unsent and waits until the copy holds it. False when the text didn't reach the copy.
+    func flushToMarfa() async -> Bool {
+        if keepsInMarfa, isDirty { queueMarfaSend() }
+        _ = await marfaSending?.value
+        return !keepsInMarfa || !isDirty
+    }
+
+    /// Reads the pad's item again: adopts its version when the text is PadPad's, reloads a pad with no unsent
+    /// text when another device changed it, and notices a delete.
+    @discardableResult
+    func reconcileWithMarfa() -> Task<Bool, Never>? {
+        guard keepsInMarfa, let marfa, let link = marfaLink, link.itemID != nil else { return nil }
+        return enqueueMarfa { document in await document.reconcile(link, through: marfa) }
+    }
+
+    /// Follows a change the library tells.
+    func marfaChanged(_ change: Change) {
+        guard let link = marfaLink, let id = link.itemID else { return }
+        switch change.origin {
+        case .answered(let answer) where answer.itemId == id:
+            switch answer.verdict {
+            case .refused(let refusal)?:
+                stopSending(link, after: answer)
+                error = refusal.code == "contract_mismatch" ? PadMarfaProblem.needsUpdate.message : PadMarfaProblem.refused.message
+            case .conflicted(let copyID?, _, _)?:
+                // The server kept the other device's text and put this pad's in a copy, which the pad follows.
+                link.itemID = copyID
+                link.typedOn = 0
+                link.awaitingCopy = true
+                error = Self.keptBoth
+            case .conflicted(nil, _, _)?, .dead?:
+                stopSending(link, after: answer)
+                error = PadMarfaProblem.refused.message
+            default:
+                break
+            }
+        case .server where change.itemId == id:
+            reconcileWithMarfa()
+        case .refreshed(.hydrated), .refreshed(.caughtUp), .refreshed(.unfinished):
+            reconcileWithMarfa()
+        default:
+            break
+        }
+    }
+
+    /// The library signed out: the pad stays as a local draft.
+    func marfaSignedOut() {
+        marfaPause.cancel()
+        marfaLink = nil
+        savedText = ""
+    }
+
+    /// Saves to Marfa: Feed moves the item to the library, Library sends now. Both confirm.
+    func saveToMarfa() async {
+        guard !isBusy, keepsInMarfa else { return }
+        operation = .transition
+        defer { operation = nil }
+        guard await captureLatestEditor() else { return }
+        // Saving a pad deleted elsewhere keeps it as a new item. Saving a refused pad tries again.
+        if marfaLink?.deletedElsewhere == true {
+            marfaLink = nil
+            savedText = ""
+        }
+        marfaLink?.refused = false
+        guard let sending = queueMarfaSend(tier: .library) else { return }
+        guard await sending.value else { return }
+        error = nil
+        notice = "Saved to Marfa"
+    }
+
+    /// A refused write left the server without the pad's text, so the pad is unsaved again and the next save sends
+    /// all of it. A refused create made no item, so the next save creates one.
+    private func stopSending(_ link: PadMarfaLink, after answer: DrainVerdict) {
+        link.refused = true
+        link.sent = nil
+        if answer.kind == .createItem { link.itemID = nil }
+        if link === marfaLink { savedText = "" }
+    }
+
+    private func enqueueMarfa(_ step: @escaping @MainActor @Sendable (PadDocument) async -> Bool) -> Task<Bool, Never> {
+        let previous = marfaSending
+        let task = Task { [weak self] () -> Bool in
+            _ = await previous?.value
+            guard let self else { return false }
+            return await step(self)
+        }
+        marfaSending = task
+        return task
+    }
+
+    private func send(_ snapshot: PadMarfaText, on link: PadMarfaLink, tier: Tier?,
+                      through marfa: PadMarfaLibrary) async -> Bool {
+        guard !link.refused, !link.deletedElsewhere, let copy = await marfa.workingCopy() else { return false }
+        let fields = await marfa.fields(for: link.type)
+        do {
+            if let id = link.itemID {
+                guard try await update(id, to: snapshot, on: link, tier: tier, fields: fields, in: copy) else { return false }
+            } else {
+                var properties = marfa.settings.properties
+                properties[fields.body] = .string(snapshot.body)
+                if !snapshot.title.isEmpty { properties[fields.title] = .string(snapshot.title) }
+                let itemTier = tier ?? link.tier
+                let write = try await copy.items.create(Draft(type: link.type, properties: properties,
+                                                              tags: marfa.settings.createTags, tier: itemTier))
+                link.itemID = write.itemId
+                link.typedOn = 0
+                link.tier = itemTier
+            }
+            link.sent = snapshot
+            marfa.drainSoon()
+            if link === marfaLink, keepsInMarfa { savedText = snapshot.body }
+            return true
+        } catch {
+            reportMarfa(error, hydrated: marfa.hasHydrated)
+            return false
+        }
+    }
+
+    /// Sends what changed since the last send. False when the item is gone or the copy hasn't read it yet.
+    private func update(_ id: String, to snapshot: PadMarfaText, on link: PadMarfaLink, tier: Tier?,
+                        fields: (title: String, body: String), in copy: WorkingCopy) async throws -> Bool {
+        let held: Int64?
+        do {
+            if let row = try await copy.items.get(id) {
+                adopt(row, into: link)
+                held = row.version
+            } else {
+                guard !link.awaitingCopy else { return false }
+                markDeletedElsewhere(link)
+                return false
+            }
+        } catch MarfaError.hydrationIncomplete {
+            held = nil
+        }
+        var edit = Edit(baseVersion: link.typedOn)
+        if snapshot.body != link.sent?.body { edit.properties[fields.body] = .string(snapshot.body) }
+        if snapshot.title != link.sent?.title {
+            if snapshot.title.isEmpty { edit.clearProperties.insert(fields.title) }
+            else { edit.properties[fields.title] = .string(snapshot.title) }
+        }
+        if let tier, tier != link.tier { edit.tier = tier }
+        guard !edit.properties.members.isEmpty || !edit.clearProperties.isEmpty || edit.tier != nil else { return true }
+        if held == link.typedOn {
+            _ = try await copy.items.update(id, edit)
+        } else if let held {
+            // Text typed on version 0 was read behind this copy's own create, which the server answered with 1.
+            if link.typedOn == 0, held > 0 { edit.baseVersion = 1 }
+            _ = try await copy.items.updateAsRead(id, edit)
+        } else {
+            do {
+                _ = try await copy.items.update(id, edit)
+            } catch MarfaError.invalid {
+                _ = try await copy.items.updateAsRead(id, edit)
+            }
+        }
+        if let moved = edit.tier { link.tier = moved }
+        return true
+    }
+
+    /// While the item holds the text PadPad last sent, nobody else changed it, so the pad's text is on the held
+    /// version. A copy made by a conflict holds the text PadPad sent, on whatever version the server gave it.
+    private func adopt(_ row: Item, into link: PadMarfaLink) {
+        if link.awaitingCopy {
+            link.awaitingCopy = false
+            link.typedOn = row.version
+        } else if let sent = link.sent, row.body == sent.body {
+            link.typedOn = row.version
+        }
+        if let tier = row.tier { link.tier = tier }
+    }
+
+    private func reconcile(_ link: PadMarfaLink, through marfa: PadMarfaLibrary) async -> Bool {
+        guard let id = link.itemID, !link.deletedElsewhere, let copy = await marfa.workingCopy() else { return true }
+        let row: Item?
+        do {
+            row = try await copy.items.get(id)
+        } catch {
+            return true
+        }
+        guard let row else {
+            if !link.awaitingCopy { markDeletedElsewhere(link) }
+            return true
+        }
+        let wasAwaiting = link.awaitingCopy
+        adopt(row, into: link)
+        guard !wasAwaiting, let sent = link.sent, let body = row.body, body != sent.body else { return true }
+        // Another device changed the text. A pad with unsent text sends it as read on the version it showed.
+        guard link === marfaLink, text == sent.body, !isBusy else { return true }
+        if isVisible {
+            operation = .transition
+            let captured = await captureLatestEditor()
+            operation = nil
+            guard captured, link === marfaLink, text == sent.body else { return true }
+        }
+        text = body
+        savedText = body
+        link.sent = PadMarfaText(title: marfaTitle, body: body)
+        link.typedOn = row.version
+        marfaPause.cancel()
+        reloadEditor()
+        return true
+    }
+
+    private func markDeletedElsewhere(_ link: PadMarfaLink) {
+        link.deletedElsewhere = true
+        guard link === marfaLink else { return }
+        // The text is no longer in Marfa, so it is unsaved until Save sends it as a new item.
+        savedText = ""
+        error = Self.deletedElsewhere
+    }
+
+    private func reportMarfa(_ error: any Error, hydrated: Bool) {
+        if let error = error as? MarfaError {
+            switch error {
+            // The copy can't take a pad of a type it hasn't read yet; the pad sends again once it has.
+            case .hydrationIncomplete: return
+            case .unknownType where !hydrated: return
+            default: break
+            }
+        }
+        guard let problem = PadMarfaProblem(error) else { return }
+        notice = nil
+        self.error = problem.message
+    }
+
+    static let deletedElsewhere = PadMessage(text: "This pad was deleted in Marfa.", hint: "To keep it, save it again.")
+    static let keptBoth = PadMessage(text: "This pad changed on another device.",
+                                     hint: "Marfa kept both versions. Your text is in a copy.")
+}

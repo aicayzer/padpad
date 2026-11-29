@@ -210,6 +210,11 @@ extension PadDocument {
 
     func save() {
         if synchronizeEditorThen({ self.save() }) { return }
+        if keepsInMarfa {
+            guard !isBusy, marfaLink != nil || isDirty else { return }
+            Task { await saveToMarfa() }
+            return
+        }
         // A draft with nothing in it never becomes a file, including through the keyboard shortcut.
         guard !isBusy, url != nil || isDirty else { return }
         saveCurrent()
@@ -459,6 +464,12 @@ extension PadDocument {
 
     func finishCurrent(retainingDocument: Bool = false) -> Bool {
         guard isDirty else { return true }
+        // Hiding a draft kept in Marfa queues its text. Other transitions flush first, so a draft still dirty here
+        // didn't reach the copy and gets the usual decision.
+        if keepsInMarfa, retainingDocument {
+            queueMarfaSend()
+            return true
+        }
         if isQuickPad && drafts.saveAutomatically {
             saveCurrent()
             return !isDirty

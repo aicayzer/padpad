@@ -8,6 +8,8 @@ import Observation
 final class PadWorkspace {
     let quickPad: PadDocument
     let settings: AppSettings
+    /// Where quick-pad drafts are kept when the person chooses Marfa.
+    let marfa: PadMarfaLibrary
     /// Folders the person let PadPad read, for images and linked notes. Shared by every document.
     let folderAccess: PadFolderAccess
     /// The files the quick pad saved, for History.
@@ -22,7 +24,7 @@ final class PadWorkspace {
 
     init(settings: AppSettings, defaults: UserDefaults = .standard, presentsWindows: Bool = true,
          defaultFolder: URL? = nil, noticeDuration: Duration = .seconds(2),
-         presentAlert: PadAlert.Presenter? = nil) {
+         presentAlert: PadAlert.Presenter? = nil, marfa: PadMarfaLibrary? = nil) {
         self.settings = settings
         self.defaults = defaults
         self.presentsWindows = presentsWindows
@@ -34,8 +36,22 @@ final class PadWorkspace {
                               presentAlert: presentAlert)
         quickPad = pad
         focusedDocument = pad
+        let marfa = marfa ?? PadMarfaLibrary(settings: PadMarfaSettings(defaults: defaults))
+        self.marfa = marfa
         pad.appSettings = settings
         pad.workspace = self
+        pad.marfa = marfa
+        marfa.onChange = { [weak pad] in pad?.marfaChanged($0) }
+        marfa.onProblem = { [weak pad] problem in
+            pad?.notice = nil
+            pad?.error = problem.message
+        }
+        marfa.onOpen = { [weak pad] in pad?.scheduleMarfaSend() }
+        marfa.onHydrate = { [weak pad] in
+            pad?.scheduleMarfaSend()
+            pad?.reconcileWithMarfa()
+        }
+        marfa.onSignedOut = { [weak pad] in pad?.marfaSignedOut() }
     }
 
     var activeDocument: PadDocument { focusedDocument }
@@ -132,6 +148,8 @@ final class PadWorkspace {
         for document in allDocuments {
             guard await document.captureForReset() else { return false }
         }
+        // Only the copy's own queue is waited on, never the server.
+        _ = await quickPad.flushToMarfa()
         for document in allDocuments {
             guard document.canTerminate() else { return false }
         }
@@ -148,6 +166,14 @@ final class PadWorkspace {
                 resetError = "Couldn’t reset PadPad. Try again."
                 return
             }
+        }
+        // Signing out removes the copy and its unsent changes, so the person decides first. Cancelling stops the reset.
+        switch await marfa.reset(confirming: { [quickPad] pads in await quickPad.confirm(.signOutUnsent(pads: pads)) }) {
+        case .signedOut: break
+        case .kept: return
+        case .failed:
+            resetError = "Couldn’t sign out of Marfa. Try again."
+            return
         }
         let login = LoginItemSettings()
         if login.enabled {

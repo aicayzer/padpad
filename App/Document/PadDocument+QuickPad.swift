@@ -80,6 +80,21 @@ extension PadDocument {
         if onboarding.isPresented { show(); return }
         if synchronizeEditorThen({ self.newFile(now: now) }) { return }
         guard !isBusy else { return }
+        // A draft kept in Marfa needs no decision once the copy holds its text.
+        if keepsInMarfa, isDirty || marfaSending != nil {
+            operation = .transition
+            Task {
+                _ = await flushToMarfa()
+                operation = nil
+                startNewDraft()
+            }
+            return
+        }
+        startNewDraft()
+    }
+
+    private func startNewDraft() {
+        guard !isBusy else { return }
         operation = .transition
         defer { operation = nil }
         guard finishCurrent() else { return }
@@ -99,25 +114,33 @@ extension PadDocument {
             close(now: now)
             return
         }
-        let explains = clearIfExpired(now: now)
+        let explanation = clearIfExpired(now: now)
         show()
         // Show before capturing: an offscreen WebKit view may not answer a snapshot.
         if url != nil { refreshIfNeeded() }
-        if explains { present(.draftKept(clearing: drafts.clearingDescription)) }
+        if let explanation { present(explanation) }
     }
 
     /// Applies the clear time to the hidden quick pad. A saved file stays on disk and a saved file with unsaved
-    /// edits never clears. The first unsaved draft that would clear is kept instead, and the result is true so
-    /// the caller explains, once, how drafts clear.
-    func clearIfExpired(now: Date) -> Bool {
-        if isReusable(at: now) || (url != nil && isDirty) { return false }
+    /// edits never clears. The first unsaved draft that would clear is kept instead, and the result is the alert
+    /// that explains, once, how drafts clear. A draft kept in Marfa loses nothing by clearing, so it clears once
+    /// the copy holds its text, and the alert says where it is.
+    func clearIfExpired(now: Date) -> PadAlert? {
+        if isReusable(at: now) || (url != nil && isDirty) { return nil }
+        if keepsInMarfa, marfaLink?.itemID != nil {
+            guard !isDirty else { return nil }
+            resetDocument()
+            guard !drafts.explainedClearing else { return nil }
+            drafts.explainedClearing = true
+            return .draftInMarfa(clearing: drafts.clearingDescription)
+        }
         if url == nil, !text.isEmpty, !drafts.explainedClearing {
             drafts.explainedClearing = true
-            return true
+            return .draftKept(clearing: drafts.clearingDescription)
         }
         // Expired drafts deliberately clear without a save prompt.
         resetDocument()
-        return false
+        return nil
     }
 
     func showCurrent(now: Date = .now) {
@@ -161,6 +184,8 @@ extension PadDocument {
         notice = nil
         dismissedAt = nil
         pendingName = nil
+        marfaLink = nil
+        marfaPause.cancel()
         reloadEditor()
     }
 
@@ -234,7 +259,7 @@ extension PadDocument {
         // Another operation may replace the document when it finishes, which would lose the added text.
         guard !isBusy, workspace?.isTransitioning != true else { throw PadIntentError.busy }
         operation = .transition
-        var explains = false
+        var explanation: PadAlert?
         if isVisible {
             // The editor holds the latest text. Reloading it before it has loaded would drop typing it buffered.
             if currentFormat.usesEditor {
@@ -245,7 +270,7 @@ extension PadDocument {
             }
         } else {
             // Closing captured the editor, so `text` is current.
-            explains = clearIfExpired(now: now)
+            explanation = clearIfExpired(now: now)
         }
         do {
             text = try Self.appending(addition, to: text, format: currentFormat)
@@ -257,7 +282,7 @@ extension PadDocument {
         operation = nil
         show()
         panel?.resumeEditor()
-        if explains { present(.draftKept(clearing: drafts.clearingDescription)) }
+        if let explanation { present(explanation) }
     }
 
     /// Markdown starts the addition as a new paragraph, plain text on a new line and RTF as new paragraphs.

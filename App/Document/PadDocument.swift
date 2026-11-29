@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import InkKitRTF
 import KeyboardShortcuts
+import Marfa
 import Observation
 import UniformTypeIdentifiers
 
@@ -52,12 +53,21 @@ final class PadDocument {
     var documentID = UUID()
     var text = "" {
         didSet {
+            scheduleMarfaSend()
             guard currentFormat == .txt else { return }
             recordDiagnostic(.edit)
             if editorFeedback?.source == .edit { editorFeedback = nil }
         }
     }
+    /// The last text written: to the file, or, for a draft kept in Marfa, to the working copy's queue.
     var savedText = ""
+    /// The library quick-pad drafts are kept in. Nil for file windows.
+    @ObservationIgnored var marfa: PadMarfaLibrary?
+    /// The item this quick-pad draft is kept in. Nil until its first text is queued, and for a draft kept on this Mac.
+    var marfaLink: PadMarfaLink?
+    @ObservationIgnored var marfaPause: any PadTypingPause = PadTimedPause()
+    /// The last send or read in the chain each Marfa step waits its turn in.
+    @ObservationIgnored var marfaSending: Task<Bool, Never>?
     var isActive = false
     var settingsPresented = false
     var showSettings: @MainActor () -> Void = {}
@@ -235,13 +245,19 @@ final class PadDocument {
     /// What happens to an unsaved quick-pad draft, for its title. Nil once the document is a file.
     var draftStatus: String? {
         guard url == nil else { return nil }
+        if keepsInMarfa, let marfa {
+            return (marfaLink?.tier ?? marfa.settings.destination.tier) == .library
+                ? "Kept in your Marfa library."
+                : "Kept in your Marfa feed. Save moves it to your library."
+        }
         if isQuickPad && drafts.saveAutomatically { return "Not saved yet. PadPad saves it when you close it." }
         return "Not saved. Drafts clear \(drafts.clearingDescription)."
     }
     /// The file holds everything in the editor.
     var isSaved: Bool { url != nil && !isDirty }
-    /// Save has something to do: write changes, create a file from a draft with text, or confirm a saved file.
-    var canSave: Bool { !isBusy && (url != nil || isDirty) }
+    /// Save has something to do: write changes, create a file from a draft with text, confirm a saved file, or
+    /// move or confirm a draft kept in Marfa.
+    var canSave: Bool { !isBusy && (url != nil || isDirty || (keepsInMarfa && marfaLink != nil)) }
     /// The quick pad fills the screen, or a file window is zoomed. The header shows the matching button.
     var isExpanded = false
     var namePreview: String { drafts.namePreview(now: currentDate()) }
@@ -337,7 +353,7 @@ final class PadDocument {
             case .saveAs: Task { await self.saveAs() }
             case .openSettings: self.showSettings()
             case .chooseFile: Task { await (self.workspace?.activeDocument ?? self).openPicker() }
-            case .convert: break
+            case .convert, .signOut: break
             }
         }
     }

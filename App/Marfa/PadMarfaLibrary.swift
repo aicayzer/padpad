@@ -632,10 +632,13 @@ final class PadMarfaLibrary {
         return result
     }
 
+    /// Closes the copy without waiting on the network: a drain running is canceled, and what it didn't send stays in
+    /// the store.
     private func closeCopy() async {
         generation += 1
         let copy = await opening?.value ?? copy
         opening = nil
+        draining?.cancel()
         await draining?.value
         draining = nil
         drainTask?.cancel()

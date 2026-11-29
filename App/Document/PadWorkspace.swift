@@ -80,12 +80,16 @@ final class PadWorkspace {
         if let kept = quickPad.takeMarfaFailure(recovery) { return kept }
         let body = recovery.body ?? ""
         let text = body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? recovery.title ?? "" : body
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            quickPad.marfaTextShownElsewhere(recovery.writes)
+            return true
+        }
         let format = quickPad.drafts.format == .rtf ? PadFormat.md : quickPad.drafts.format
         let draft = PadRecoveredDraft(id: recovery.id, title: recovery.title, text: text, format: format.rawValue,
                                       reason: recovery.failure.reason, date: .now)
         let kept = (try? recoveredDrafts.keep(draft)) != nil
         if !documents.contains(where: { $0.recoveredDraftID == draft.id }) { open(draft) }
+        if kept { quickPad.marfaTextShownElsewhere(recovery.writes) }
         return kept
     }
 

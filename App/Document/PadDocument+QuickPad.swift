@@ -127,8 +127,9 @@ extension PadDocument {
     /// PadPad sends it, and opens it again if Marfa doesn't take it.
     func clearIfExpired(now: Date) -> PadAlert? {
         if isReusable(at: now) || (url != nil && isDirty) { return nil }
-        // Text the copy doesn't hold, refused or never queued, stays until it does.
-        if keepsInMarfa, isDirty { return nil }
+        // Text the copy doesn't hold, refused or never queued, stays until it does. Text of writes Marfa didn't take
+        // stays until a draft of its own shows it.
+        if isDirty, keepsInMarfa || marfaLink?.failed.isEmpty == false { return nil }
         if keepsInMarfa, marfaLink?.itemID != nil {
             resetDocument()
             guard !drafts.explainedClearing else { return nil }

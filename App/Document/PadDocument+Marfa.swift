@@ -300,20 +300,39 @@ extension PadDocument {
     }
 
     /// Pads stopped being kept in Marfa, by a sign-out or the destination turning Off: a pad that was kept there stays
-    /// as a local draft, unsaved, so it can be saved as a file and clears only as a draft does. Writes Marfa didn't
-    /// take go, since the pad shows their text; writes still on their way are shown again if Marfa doesn't take them.
-    /// While the copy stays, the pad keeps its item, and goes on in it if Marfa turns on again before the draft clears.
+    /// as a local draft, unsaved, so it can be saved as a file and clears only as a draft does. Writes still on their
+    /// way are shown again if Marfa doesn't take them.
+    ///
+    /// A sign-out removes the copy once the person agreed to lose its unsent writes, so writes Marfa didn't take go
+    /// with it. While the copy stays, they stay in it until a look through it shows their text in a draft of its own,
+    /// and the pad keeps them and doesn't clear until then. The pad keeps its item too, and goes on in it if Marfa turns
+    /// on again before the draft clears.
     func becomeLocalDraft(keepingItem: Bool) {
         marfaPause.cancel()
         guard let link = marfaLink else { return }
-        marfa?.settle(link.failed)
-        link.failed = []
         savedText = ""
-        if keepingItem, link.itemID != nil, !link.deletedElsewhere {
+        guard keepingItem else {
+            marfa?.settle(link.failed)
+            marfaLink = nil
+            return
+        }
+        if link.itemID != nil, !link.deletedElsewhere {
             link.rejoining = true
-        } else {
+        } else if link.failed.isEmpty {
             marfaLink = nil
         }
+    }
+
+    /// A draft of its own shows the text of these writes now. While Marfa is off the pad stops keeping them, so it
+    /// clears as a draft does, and sends all of its text if Marfa turns on again.
+    func marfaTextShownElsewhere(_ writes: Set<String>) {
+        guard !keepsInMarfa, let link = marfaLink, !link.failed.isDisjoint(with: writes) else { return }
+        link.failed.subtract(writes)
+        guard link.failed.isEmpty else { return }
+        link.failedItems = []
+        link.refused = false
+        link.sent = nil
+        if !link.rejoining { marfaLink = nil }
     }
 
     /// The person saved or discarded a draft PadPad opened with text Marfa didn't take, so its kept copy goes.

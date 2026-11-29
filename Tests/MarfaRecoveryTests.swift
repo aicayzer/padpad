@@ -206,6 +206,64 @@ import Testing
         return create
     }
 
+    /// Refuses an edit to a pad Marfa holds while the pad is hidden. The pad keeps the text.
+    private func refuseAnEdit(in fixture: MarfaFixture) async throws -> QueuedWrite {
+        let pad = fixture.pad
+        let id = try await fixture.createSent("kept")
+        fixture.fake.verdict = { $0.kind == .updateItem ? Self.refused : .accepted }
+        pad.text = "kept\nrefused words"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        let refused = try #require(fixture.updates(on: id).last)
+        try await fixture.drain()
+        try await waitUntil("the pad to stop sending") { pad.marfaLink?.refused == true }
+        await fixture.library.recoveriesFinished()
+        try #require(fixture.recovered.isEmpty)
+        return refused
+    }
+
+    @Test func aRefusedPadTurnedOffKeepsItsTextOnDiskBeforeItClears() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let refused = try await refuseAnEdit(in: fixture)
+        try await turnOff(fixture)
+        #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == ["kept\nrefused words"])
+        #expect(fixture.recovered.map(\.text) == ["kept\nrefused words"])
+        #expect(pad.text == "kept\nrefused words")
+        #expect(try await fixture.queued().contains { $0.id == refused.id } == false)
+        pad.drafts.explainedClearing = true
+        pad.close(now: Self.start)
+        pad.showCurrent(now: Self.start.addingTimeInterval(10_000))
+        #expect(pad.text.isEmpty)
+        #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == ["kept\nrefused words"])
+    }
+
+    @Test func aRefusedPadDoesNotClearWhileItHoldsTheOnlyCopyOfItsText() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        _ = try await refuseAnEdit(in: fixture)
+        // Turning off can't read the store, so only the pad shows the refused text.
+        let queue = fixture.store.queue
+        fixture.store.queue = { throw CancellationError() }
+        try await turnOff(fixture)
+        #expect(fixture.recovered.isEmpty)
+        pad.drafts.explainedClearing = true
+        pad.close(now: Self.start)
+        pad.showCurrent(now: Self.start.addingTimeInterval(10_000))
+        #expect(pad.text == "kept\nrefused words")
+        // The next look through the store shows the text in a draft of its own, and the pad then clears as a draft does.
+        fixture.store.queue = queue
+        fixture.library.start()
+        await fixture.library.keptWritesDrained()
+        #expect(fixture.recovered.map(\.text) == ["kept\nrefused words"])
+        #expect(fixture.workspace.recoveredDrafts.all().count == 1)
+        pad.close(now: Self.start.addingTimeInterval(10_000))
+        pad.showCurrent(now: Self.start.addingTimeInterval(20_000))
+        #expect(pad.text.isEmpty)
+    }
+
     @Test func aDraftMarfaDidNotTakeIsKeptOnDiskAndOpensAgainAtLaunch() async throws {
         let first = try await MarfaFixture(destination: .feed)
         defer { first.cleanUp() }

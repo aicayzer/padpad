@@ -59,6 +59,12 @@ import Testing
         [.typeBelow, .pause, .off, .clear, .refuse],
         // Marfa turns off and on again around more typing, and the pad goes on in the same item.
         [.typeBelow, .pause, .take, .off, .typeBelow, .on, .pause, .take],
+        // Marfa refuses the hidden pad's draft, turns off, and the draft clears.
+        [.typeBelow, .pause, .refuse, .off, .clear],
+        // Marfa refuses an edit to a pad it holds, turns off, the draft clears, and Marfa turns on again.
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .refuse, .off, .clear, .on, .typeBelow, .pause, .take],
+        // Marfa refuses an edit to a pad it holds, turns off and on again, and the pad goes on in its item.
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .refuse, .off, .on, .pause, .take],
     ]
 
     @Test(arguments: known) func aKnownWalkKeepsItsPromises(_ steps: [WalkStep]) async throws {
@@ -173,6 +179,8 @@ final class ModelServer: Sendable {
     var texts: [String] { state.withLock { $0.rows.values.flatMap { $0.fields.values } } }
 
     func markForeign(_ id: String) { state.withLock { _ = $0.foreign.insert(id) } }
+
+    func isForeign(_ id: String) -> Bool { state.withLock { $0.foreign.contains(id) } }
 
     /// The conflicted writes whose copies the server hasn't made yet, with the text each copy holds.
     func takeConflicts() -> [String: [String: String]] {
@@ -353,9 +361,10 @@ final class Walk {
             pad.close(now: clock)
             await fixture.idle()
             pad.showCurrent(now: clock.addingTimeInterval(901))
-            // A local draft clears as drafts do, as the person was told: text only it held is theirs to let go.
+            // A local draft clears as drafts do, as the person was told: text only it held, and never queued for Marfa,
+            // is theirs to let go. Marfa takes what PadPad queued, or PadPad shows it again.
             if local, pad.text.isEmpty {
-                let reachable = server.texts + self.local() + unanswered()
+                let reachable = server.texts + self.local() + unanswered() + queued()
                 typed.removeAll { word in shown.contains(word) && !reachable.contains { $0.contains(word) } }
             }
         case .newDraft:
@@ -505,6 +514,13 @@ final class Walk {
             texts.append(text)
         }
         return texts
+    }
+
+    /// The text of every write PadPad queued, whatever became of it.
+    private func queued() -> [String] {
+        fixture.fake.writes.filter { !server.isForeign($0.id) }.flatMap { write in
+            (write.body["properties"]?.object?.members ?? []).compactMap(\.value.string)
+        }
     }
 
     /// The text of writes the server hasn't answered yet, which are still on their way.

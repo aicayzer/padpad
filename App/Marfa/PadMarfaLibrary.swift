@@ -181,8 +181,9 @@ final class PadMarfaLibrary {
     @ObservationIgnored var onOpen: (@MainActor () -> Void)?
     /// Called when a hydration finishes, so a pad can send what the copy couldn't take before it knew the type.
     @ObservationIgnored var onHydrate: (@MainActor () -> Void)?
-    /// Called after a sign-out removed the copy, so the open pad becomes a local draft.
-    @ObservationIgnored var onSignedOut: (@MainActor () -> Void)?
+    /// Called when pads stop being kept in Marfa, after a sign-out removed the copy or when the destination turns
+    /// Off, so the open pad becomes a local draft.
+    @ObservationIgnored var onLocalDraft: (@MainActor () -> Void)?
 
     @ObservationIgnored private let opener: Opener
     @ObservationIgnored private let hydrator: Hydrator
@@ -321,6 +322,7 @@ final class PadMarfaLibrary {
     /// Turning Marfa on starts the library; turning it off stops following and sends only what the store kept.
     private func destinationChanged(from previous: PadMarfaDestination) {
         guard (previous == .off) != (settings.destination == .off) else { return }
+        if settings.destination == .off { onLocalDraft?() }
         let earlier = switching
         switching = Task { [weak self] in
             await earlier?.value
@@ -621,7 +623,7 @@ final class PadMarfaLibrary {
         }
         settings.forgetInstance()
         problem = nil
-        onSignedOut?()
+        onLocalDraft?()
         return .signedOut
     }
 

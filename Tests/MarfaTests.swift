@@ -1074,6 +1074,26 @@ import Testing
         await #expect(throws: MarfaError.self) { try await fixture.fake.copy.queue.all() }
     }
 
+    @Test func turningMarfaOffLeavesAPadKeptThereAsALocalDraft() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        _ = try await fixture.createSent("kept")
+        #expect(!pad.isDirty)
+        fixture.settings.destination = .off
+        #expect(pad.marfaLink == nil)
+        #expect(pad.text == "kept")
+        #expect(pad.isDirty)
+        #expect(pad.canSave)
+        // It clears as a local draft does, after saying so, never as a pad Marfa holds.
+        pad.drafts.explainedClearing = false
+        let start = Date(timeIntervalSince1970: 1_790_113_017)
+        pad.close(now: start)
+        pad.showCurrent(now: start.addingTimeInterval(901))
+        #expect(pad.text == "kept")
+        #expect(fixture.alerts.alerts == [.draftKept(clearing: pad.drafts.clearingDescription)])
+    }
+
     @Test func movingBetweenFeedAndLibraryKeepsTheCopy() async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }

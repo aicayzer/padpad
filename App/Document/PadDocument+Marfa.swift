@@ -228,9 +228,11 @@ extension PadDocument {
         marfaLink = nil
     }
 
-    /// The library signed out: the pad stays as a local draft.
-    func marfaSignedOut() {
+    /// Pads stopped being kept in Marfa, by a sign-out or the destination turning Off: a pad that was kept there stays
+    /// as a local draft, unsaved, so it can be saved as a file and clears only as a draft does.
+    func becomeLocalDraft() {
         marfaPause.cancel()
+        guard marfaLink != nil else { return }
         marfaLink = nil
         savedText = ""
     }

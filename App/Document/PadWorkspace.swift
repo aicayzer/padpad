@@ -60,7 +60,7 @@ final class PadWorkspace {
             pad?.scheduleMarfaSend()
             pad?.reconcileWithMarfa()
         }
-        marfa.onSignedOut = { [weak pad] in pad?.marfaSignedOut() }
+        marfa.onLocalDraft = { [weak pad] in pad?.becomeLocalDraft() }
     }
 
     var activeDocument: PadDocument { focusedDocument }

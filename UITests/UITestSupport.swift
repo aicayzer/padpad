@@ -84,6 +84,44 @@ extension XCUIApplication {
     }
 }
 
+extension XCUIApplication {
+    /// Points an open or save panel at `path` through Go to Folder, and returns once the panel has taken it.
+    ///
+    /// The panel's own buttons exist before Go to Folder is used, so waiting for one proves nothing, and a click
+    /// that arrives while the Go to Folder sheet is still open lands on a disabled button. This helper waits for
+    /// each real signal instead: the path field holding exactly `path`, the Go to Folder sheet gone, and the
+    /// panel's `OKButton` enabled. The path is pasted, not typed, because a typed path reached the field with a
+    /// doubled first character on a slow runner, so Return left the Go to Folder sheet open.
+    @MainActor func goToFolder(_ path: String, in panel: XCUIElement,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        let goTo = sheets["GoToWindow"].firstMatch
+        let field = goTo.textFields["PathTextField"].firstMatch
+        typeKey("g", modifierFlags: [.command, .shift])
+        guard field.waitForExistence(timeout: 10) else {
+            return XCTFail("The Go to Folder sheet did not open. \(debugDescription)", file: file, line: line)
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
+        typeKey("a", modifierFlags: .command)
+        typeKey("v", modifierFlags: .command)
+        let entered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (field.value as? String) == path
+        }, object: nil)
+        guard XCTWaiter.wait(for: [entered], timeout: 10) == .completed else {
+            return XCTFail("The Go to Folder field holds \(String(describing: field.value)), not \(path)", file: file, line: line)
+        }
+        typeKey(.return, modifierFlags: [])
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: goTo)
+        guard XCTWaiter.wait(for: [closed], timeout: 10) == .completed else {
+            return XCTFail("The Go to Folder sheet stayed open after Return. \(debugDescription)", file: file, line: line)
+        }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"),
+                                              object: panel.buttons["OKButton"].firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed,
+                       "The panel's default button stayed disabled after Go to Folder. \(debugDescription)", file: file, line: line)
+    }
+}
+
 extension XCTestCase {
     /// Adds a screenshot that is kept only when the test fails.
     @MainActor func attach(_ screenshot: XCUIScreenshot, name: String) {

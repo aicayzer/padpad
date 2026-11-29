@@ -71,6 +71,8 @@ final class PadDocument {
     /// For a draft opened with text Marfa didn't take, the file `PadRecoveredDrafts` keeps it in until the person
     /// saves or discards it.
     @ObservationIgnored var recoveredDraftID: String?
+    /// The writes whose text that draft shows.
+    @ObservationIgnored var recoveredWrites: Set<String> = []
     var isActive = false
     var settingsPresented = false
     var showSettings: @MainActor () -> Void = {}

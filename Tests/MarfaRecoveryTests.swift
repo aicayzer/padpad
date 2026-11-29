@@ -264,6 +264,51 @@ import Testing
         #expect(pad.text.isEmpty)
     }
 
+    /// Puts a file where the recovered drafts' folder goes, so no draft can be kept on disk.
+    private func breakRecoveredDrafts(in fixture: MarfaFixture) throws {
+        try Data().write(to: fixture.workspace.recoveredDrafts.folder)
+    }
+
+    @Test(arguments: [PadUnsavedChangesDecision.discard, .save])
+    func aDraftThatCouldNotBeKeptOnDiskOpensOnlyOnce(_ decision: PadUnsavedChangesDecision) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        try breakRecoveredDrafts(in: fixture)
+        let create = try await recoverRefused("not on disk", in: fixture)
+        // Its writes stay in the queue while the draft isn't on disk.
+        #expect(try await fixture.queued().contains { $0.id == create.id })
+        let draft = try #require(fixture.recovered.first)
+        draft.resolveUnsavedChanges = { decision }
+        await draft.closeFileWindow()
+        #expect(!fixture.workspace.documents.contains { $0 === draft })
+        fixture.library.recoverSoon()
+        await fixture.library.recoveriesFinished()
+        #expect(fixture.recovered.isEmpty)
+        #expect(try await fixture.queued().contains { $0.id == create.id } == false)
+    }
+
+    @Test func discardingADraftOpenedAtLaunchBeforeAnyLookLetsItsWritesGo() async throws {
+        let first = try await MarfaFixture(destination: .feed)
+        defer { first.cleanUp() }
+        let workspace = first.workspace
+        // The draft is kept on disk, but PadPad stops before it takes the writes out of the queue.
+        first.library.onFailure = { recovery in
+            _ = workspace.recover(recovery)
+            return false
+        }
+        let create = try await recoverRefused("shown, then a crash", in: first)
+        // Signed out, so nothing looks through the queue before the person discards the draft.
+        let second = try await MarfaFixture(destination: .feed, signedIn: false, relaunching: first)
+        let draft = try #require(second.recovered.first)
+        draft.resolveUnsavedChanges = { .discard }
+        await draft.closeFileWindow()
+        #expect(second.workspace.recoveredDrafts.all().isEmpty)
+        let third = try await MarfaFixture(destination: .feed, relaunching: second)
+        await third.library.recoveriesFinished()
+        #expect(third.recovered.isEmpty)
+        #expect(try await third.queued().contains { $0.id == create.id } == false)
+    }
+
     @Test func aDraftMarfaDidNotTakeIsKeptOnDiskAndOpensAgainAtLaunch() async throws {
         let first = try await MarfaFixture(destination: .feed)
         defer { first.cleanUp() }

@@ -73,8 +73,9 @@ final class PadWorkspace {
     /// Shows again the text of writes Marfa didn't take. The quick pad keeps text that is still its own; any other
     /// text opens in a draft window of its own, never over the quick pad's text, saying why, and is kept on disk until
     /// the person saves or discards it. True once the draft is on disk, so the writes leave the queue; a crash before
-    /// then leaves them, and the next look shows the same draft, never a second window. False while PadPad quits,
-    /// resets or can't keep it, so it is shown at a later look or the next launch.
+    /// then leaves them, and the next look shows the same draft, never a second window. False while PadPad
+    /// quits, resets or can't keep it, so it is shown at a later look or the next launch. A draft that can't be kept
+    /// still opens, and its writes leave the queue when the person decides.
     func recover(_ recovery: PadMarfaRecovery) -> Bool {
         guard !isTransitioning, !isTerminating else { return false }
         if let kept = quickPad.takeMarfaFailure(recovery) { return kept }
@@ -85,8 +86,8 @@ final class PadWorkspace {
             return true
         }
         let format = quickPad.drafts.format == .rtf ? PadFormat.md : quickPad.drafts.format
-        let draft = PadRecoveredDraft(id: recovery.id, title: recovery.title, text: text, format: format.rawValue,
-                                      reason: recovery.failure.reason, date: .now)
+        let draft = PadRecoveredDraft(id: recovery.id, writes: recovery.writes.sorted(), title: recovery.title,
+                                      text: text, format: format.rawValue, reason: recovery.failure.reason, date: .now)
         let kept = (try? recoveredDrafts.keep(draft)) != nil
         if !documents.contains(where: { $0.recoveredDraftID == draft.id }) { open(draft) }
         if kept { quickPad.marfaTextShownElsewhere(recovery.writes) }
@@ -115,6 +116,7 @@ final class PadWorkspace {
         }
         document.error = PadMessage(text: "Marfa didn’t take this draft.", hint: "\(draft.reason) Save it to keep it.")
         document.recoveredDraftID = draft.id
+        document.recoveredWrites = Set(draft.writes)
         documents.append(document)
         settings.hasFileWindows = true
         focusedDocument = document

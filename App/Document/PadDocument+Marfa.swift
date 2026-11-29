@@ -335,11 +335,14 @@ extension PadDocument {
         if !link.rejoining { marfaLink = nil }
     }
 
-    /// The person saved or discarded a draft PadPad opened with text Marfa didn't take, so its kept copy goes.
+    /// The person saved or discarded a draft PadPad opened with text Marfa didn't take, so its kept copy goes,
+    /// and its writes leave the queue even if the copy never reached the disk.
     func forgetRecoveredDraft() {
         guard let id = recoveredDraftID else { return }
         workspace?.recoveredDrafts.remove(id)
+        workspace?.marfa.settle(recoveredWrites)
         recoveredDraftID = nil
+        recoveredWrites = []
     }
 
     /// Saves to Marfa: Feed moves the item to the library, Library sends now. Both confirm.

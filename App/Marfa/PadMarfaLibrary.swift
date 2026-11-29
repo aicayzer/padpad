@@ -578,7 +578,8 @@ final class PadMarfaLibrary {
 
     /// Records the instance the copy was filled from. Writes held for another instance go to the server once PadPad
     /// knows the copy holds the instance it recorded before, and the store never held another; otherwise they are
-    /// shown again. Then sends what the queue holds and lets the pad send what waited for the type.
+    /// shown again, and that decision stands: none is sent later. Then sends what the queue holds and lets the pad
+    /// send what waited for the type.
     private func hydrated(_ copy: WorkingCopy, from instance: String?) async {
         hasHydrated = true
         hydrationFailures = 0
@@ -641,7 +642,10 @@ final class PadMarfaLibrary {
 
     /// Why Marfa didn't take a write with this answer, or nil when it took it or may still.
     func failure(of verdict: Verdict?) -> PadMarfaFailure? {
-        PadMarfaFailure(verdict, instanceDiffers: instance == .differs)
+        let failure = PadMarfaFailure(verdict, instanceDiffers: instance == .differs)
+        // Its text is about to be shown as not taken, so no later hydration may send it, or any write held like it.
+        if failure == .held(.instanceChanged), !settings.instanceChanged { settings.instanceChanged = true }
+        return failure
     }
 
     /// The text of these writes is shown elsewhere, so they leave the queue once Marfa stops trying them, and are

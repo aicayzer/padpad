@@ -48,7 +48,8 @@ final class PadMarfaSettings {
     var lastInstance: String? {
         didSet { defaults.set(lastInstance, forKey: Keys.lastInstance) }
     }
-    /// The copy was once hydrated from another instance than before, so its queue may hold writes made for an earlier one.
+    /// The copy was once hydrated from another instance than before, so its queue may hold writes made for an earlier
+    /// one, or PadPad showed writes held for another instance as not taken. Either way, no such write is sent.
     var instanceChanged: Bool {
         didSet { defaults.set(instanceChanged, forKey: Keys.instanceChanged) }
     }

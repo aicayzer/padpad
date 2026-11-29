@@ -702,6 +702,49 @@ import Testing
         #expect(second.recovered.isEmpty)
     }
 
+    /// No instance was recorded, so the first hydration can't say the copy holds the recorded one, and the pad shows
+    /// its held write as not taken. A later hydration that matches must not send it behind the pad's back.
+    @Test(arguments: [false, true])
+    func aHeldWriteThePadShowedAsNotTakenIsNeverSentLater(_ offAndOn: Bool) async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        fixture.fake.verdict = { _ in .blocked(reason: .instanceChanged) }
+        pad.text = "held for another Marfa"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        try await fixture.drain()
+        try await waitUntil("the pad to stop sending") { pad.marfaLink?.refused == true }
+        await fixture.library.recoveriesFinished()
+        fixture.fake.verdict = { _ in .accepted }
+        if offAndOn {
+            fixture.settings.destination = .off
+            try await waitUntil("the copy to close") { fixture.library.copy == nil }
+            await fixture.library.switching?.value
+            await fixture.library.keptWritesDrained()
+            fixture.settings.destination = .feed
+            await fixture.library.switching?.value
+        } else {
+            fixture.fake.sendUpdate(CopyUpdate(reread: .parts(Reread.Parts()), connection: .needsHydration(nil)))
+        }
+        // The library drains once it has released what it would.
+        try await waitUntil("the copy to hydrate again and drain") {
+            let log = fixture.log.all
+            return fixture.log.count("hydrate") == 2 && log.lastIndex(of: "hydrate").map { log[$0...].contains("drain") } == true
+        }
+        await fixture.library.recoveriesFinished()
+        #expect(fixture.log.count("release") == 0)
+        #expect(fixture.settings.lastInstance == "instance-1")
+        // The decision stands across a relaunch too.
+        let relaunched = try await MarfaFixture(destination: .feed, relaunching: fixture)
+        try await waitUntil("the relaunched copy to hydrate and drain") {
+            let log = relaunched.log.all
+            return log.lastIndex(of: "hydrate").map { log[$0...].contains("drain") } == true
+        }
+        await relaunched.library.recoveriesFinished()
+        #expect(relaunched.log.count("release") == 0)
+    }
+
     @Test func theSetAsideMessageStaysWhenTheServerAnswers() async throws {
         let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged])
         defer { fixture.cleanUp() }

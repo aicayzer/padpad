@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { InkKitEditor } from "@aicayzer/inkkit";
+import { InkKitEditor } from "@withmarfa/inkkit";
 
 describe("packed editor consumer", () => {
   let root: HTMLDivElement;

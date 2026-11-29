@@ -190,6 +190,8 @@ enum PadProblem: Equatable {
             case .comment: "comments"
             case .equation: "equations"
             case .largeTable: "a very large table"
+            case .hiddenText: "hidden text"
+            case .trackedChanges: "tracked deletions"
             }
         }
         let list = names.count < 3 ? names.joined(separator: " and ")

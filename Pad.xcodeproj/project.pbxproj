@@ -46,6 +46,7 @@
 		61711F42020CAB18A7554B97 /* OnboardingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAE79ABF7E75FFB0C920CAE5 /* OnboardingUITests.swift */; };
 		638B9D6E74B587978BFA2C8F /* DiagnosticTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87C6511CC1BB791495B7E0DE /* DiagnosticTests.swift */; };
 		63D4BDA44B8FA2CCDDD0C4FC /* ScratchLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AABBBE4978556123DE2C134 /* ScratchLifecycleTests.swift */; };
+		65466A655B9708BE4C03EB28 /* Waiting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 031005BA6D3FBEC0E7676AE7 /* Waiting.swift */; };
 		6840DFB3AD53917BDD1CF82C /* PadWindowInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = D29DE027E9BEA8DA0D0784A8 /* PadWindowInput.swift */; };
 		6B6D46D5A693330673E58DE1 /* PadNamingSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D5F9400C1E9EF196E78434E /* PadNamingSettings.swift */; };
 		6D9B0133C31CD93FC5FCD0EF /* PadDocument+Files.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CE6414ADD33E9BBF4E6841B /* PadDocument+Files.swift */; };
@@ -106,6 +107,7 @@
 		EE5CBC1A8B5C51194E972524 /* PadDraftSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1107B3FFA958B993DD965C92 /* PadDraftSettings.swift */; };
 		F266093B0E1661941D718F63 /* PadDocument+Editor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FB5C4EB8DDDEFD6FEE45F16 /* PadDocument+Editor.swift */; };
 		F7515E64199E441474ECBFC3 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 933726A377415C032B720BA9 /* SettingsView.swift */; };
+		FA8AA992BB9B70B0E7CC314A /* WaitingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9227D3D8C7475061C6B4055B /* WaitingTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -127,6 +129,7 @@
 
 /* Begin PBXFileReference section */
 		0046CCA0B3A21EB44E243D09 /* PadOnboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadOnboarding.swift; sourceTree = "<group>"; };
+		031005BA6D3FBEC0E7676AE7 /* Waiting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Waiting.swift; sourceTree = "<group>"; };
 		0392D340A7C705FD23E9B042 /* PadPlainTextEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadPlainTextEditorView.swift; sourceTree = "<group>"; };
 		04BF215CC52C94086A9E4F54 /* MarkdownUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownUITests.swift; sourceTree = "<group>"; };
 		060513796C0F1DE9AA102687 /* textedit-marks.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "textedit-marks.json"; sourceTree = "<group>"; };
@@ -186,6 +189,7 @@
 		87C6511CC1BB791495B7E0DE /* DiagnosticTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticTests.swift; sourceTree = "<group>"; };
 		8973E101DCBB6B34544E1C63 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		90E36659E3C210961D3A9E45 /* ClipboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardTests.swift; sourceTree = "<group>"; };
+		9227D3D8C7475061C6B4055B /* WaitingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaitingTests.swift; sourceTree = "<group>"; };
 		933726A377415C032B720BA9 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		93A64805E2A6607A5145BACA /* textedit-marks.rtf */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; path = "textedit-marks.rtf"; sourceTree = "<group>"; };
 		93D8FB9A9E448F76E850DABC /* web-copy.rtf */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; path = "web-copy.rtf"; sourceTree = "<group>"; };
@@ -402,6 +406,8 @@
 				1228E1E926D545EFEFB3D979 /* ReferenceTests.swift */,
 				5AABBBE4978556123DE2C134 /* ScratchLifecycleTests.swift */,
 				4CC1CF8AF4A606ECB6356B6E /* SettingsTests.swift */,
+				031005BA6D3FBEC0E7676AE7 /* Waiting.swift */,
+				9227D3D8C7475061C6B4055B /* WaitingTests.swift */,
 				FE6BFC05DDEEC4111EF2C7A9 /* WorkspaceTests.swift */,
 			);
 			path = Tests;
@@ -694,6 +700,8 @@
 				DB92F2DBF19F4AE91DB6F221 /* ReferenceTests.swift in Sources */,
 				63D4BDA44B8FA2CCDDD0C4FC /* ScratchLifecycleTests.swift in Sources */,
 				42356443B8A156132E766111 /* SettingsTests.swift in Sources */,
+				65466A655B9708BE4C03EB28 /* Waiting.swift in Sources */,
+				FA8AA992BB9B70B0E7CC314A /* WaitingTests.swift in Sources */,
 				0CE90D9F90E8801B4491813C /* WorkspaceTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

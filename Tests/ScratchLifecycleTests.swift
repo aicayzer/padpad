@@ -187,7 +187,7 @@ import Testing
         document.editorSnapshot = { "**Final keystroke**" }
         document.save()
         #expect(document.isBusy)
-        await settle(document)
+        try await settle(document)
         let saved = try #require(document.url)
         #expect(try String(contentsOf: saved, encoding: .utf8) == "**Final keystroke**")
         #expect(!document.isDirty)
@@ -200,7 +200,7 @@ import Testing
         document.text = "previous callback"
         document.editorSnapshot = { "final text" }
         document.close(now: start)
-        await settle(document)
+        try await settle(document)
         #expect(document.text == "final text")
         #expect(document.url == nil)
         document.editorSnapshot = nil
@@ -221,7 +221,7 @@ import Testing
         case "close": document.close(now: start)
         default: document.newFile()
         }
-        await settle(document)
+        try await settle(document)
         #expect(document.documentID == identity)
         #expect(document.text == "retained draft")
         #expect(document.url == nil)
@@ -241,7 +241,7 @@ import Testing
         try FileManager.default.removeItem(at: file)
         document.editorSnapshot = { document.savedText }
         document.showCurrent(now: start.addingTimeInterval(1))
-        await settle(document)
+        try await settle(document)
         #expect(document.url == nil)
         #expect(document.text.isEmpty)
         #expect(document.documentID != identity)
@@ -265,7 +265,7 @@ import Testing
             return "last unsaved keystroke"
         }
         document.showCurrent(now: start.addingTimeInterval(1))
-        await settle(document)
+        try await settle(document)
         #expect(document.documentID == identity)
         #expect(document.url == file)
         #expect(document.text == (snapshotFails ? "saved" : "last unsaved keystroke"))
@@ -276,7 +276,7 @@ import Testing
         }
         #expect(document.folderError == nil)
         document.save()
-        await settle(document)
+        try await settle(document)
         #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
@@ -433,9 +433,8 @@ import Testing
         #expect(try String(contentsOf: saved, encoding: .utf8) == "final before quit")
     }
 
-    private func settle(_ document: PadDocument) async {
-        for _ in 0..<100 where document.isBusy { await Task.yield() }
-        #expect(!document.isBusy, "Editor snapshot operation did not finish")
+    private func settle(_ document: PadDocument) async throws {
+        try await waitUntil("the editor snapshot operation to finish") { !document.isBusy }
     }
 }
 

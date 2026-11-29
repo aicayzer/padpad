@@ -104,6 +104,22 @@ import Testing
         #expect(!fixture.pause.isWaiting)
     }
 
+    /// The Save menu item follows `canSave`, so ⌘S works on a pad whose text Marfa already holds.
+    @Test(arguments: [PadMarfaDestination.feed, .library])
+    func saveWorksOnAPadWithNothingUnsent(_ destination: PadMarfaDestination) async throws {
+        let fixture = try await MarfaFixture(destination: destination)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        _ = try await fixture.createSent("sent")
+        #expect(!pad.isDirty)
+        #expect(pad.canSave)
+        pad.save()
+        try await waitUntil("the pad to confirm") { pad.notice == "Saved to Marfa" }
+        try await fixture.drain()
+        #expect(try await fixture.item()?.tier == .library)
+        #expect(fixture.creates.count == 1)
+    }
+
     @Test func richTextStaysOnThisMac() async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }

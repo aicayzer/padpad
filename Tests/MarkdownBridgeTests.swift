@@ -36,14 +36,18 @@ struct MarkdownBridgeTests {
             if let field = view as? OverlayTextField { return [field] }
             return view.subviews.flatMap(fields)
         }
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(30))
+        try await waitUntil("the Find field to take focus") {
+            host.layoutSubtreeIfNeeded()
+            return fields(host).first?.currentEditor() != nil
+        }
         let find = try #require(fields(host).first)
         #expect(find.placeholderString == "Find")
         #expect(find.currentEditor() != nil)
         editor.showingReplacement = true
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(30))
+        try await waitUntil("the Replace field to appear") {
+            host.layoutSubtreeIfNeeded()
+            return fields(host).contains { $0.placeholderString == "Replace with" }
+        }
         host.layoutSubtreeIfNeeded()
         let replacement = try #require(fields(host).first { $0.placeholderString == "Replace with" })
         let first = find.convert(find.bounds, to: host)
@@ -89,10 +93,7 @@ struct MarkdownBridgeTests {
             try? FileManager.default.removeItem(at: file)
             try? FileManager.default.removeItem(at: secondFile)
         }
-        let deadline = ContinuousClock.now + .seconds(15)
-        while document.markdownEditor == nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil("the Markdown editor to mount") { document.markdownEditor != nil }
         let editor = try #require(document.markdownEditor)
         try await ready(editor)
         try #require(!window.isKeyWindow)
@@ -121,11 +122,7 @@ struct MarkdownBridgeTests {
         }
         let trusted = try await editor.webView.evaluateJavaScript("window.padClickWitness") as? [Bool]
         try #require(trusted == [true], "The native click must reach the actual content surface")
-        let refreshDeadline = ContinuousClock.now + .seconds(15)
-        while document.isBusy || !editor.isReady, ContinuousClock.now < refreshDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try #require(!document.isBusy && editor.isReady)
+        try await waitUntil("the editor to finish refreshing") { !document.isBusy && editor.isReady }
         let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                                               timestamp: ProcessInfo.processInfo.systemUptime,
                                               windowNumber: window.windowNumber, context: nil,
@@ -161,19 +158,12 @@ struct MarkdownBridgeTests {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: file)
         }
-        let deadline = ContinuousClock.now + .seconds(15)
-        while document.markdownEditor == nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil("the Markdown editor to mount") { document.markdownEditor != nil }
         let editor = try #require(document.markdownEditor)
         try await ready(editor)
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
-        let keyDeadline = ContinuousClock.now + .seconds(5)
-        while !window.isKeyWindow, ContinuousClock.now < keyDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try #require(window.isKeyWindow)
+        try await waitUntil("the window to become key") { window.isKeyWindow }
         _ = try await editor.webView.evaluateJavaScript("""
         window.padClickWitness = [];
         document.querySelector('.ProseMirror').addEventListener('mousedown', event => {
@@ -223,22 +213,31 @@ struct MarkdownBridgeTests {
                                                   characters: characters, charactersIgnoringModifiers: characters,
                                                   isARepeat: false, keyCode: code))
             NSApp.sendEvent(key)
-            // Leave the caret-only command observable before subsequent typing.
-            if code == 125 { try await Task.sleep(for: .milliseconds(40)) }
+            if code == 125 {
+                // The typing that follows must meet a caret the page has already moved.
+                try await waitUntil("the page to move the caret to the end") {
+                    try await editor.webView.evaluateJavaScript("""
+                    (() => {
+                      const selection = getSelection();
+                      const root = document.querySelector('.ProseMirror');
+                      if (!selection.rangeCount || !selection.isCollapsed || !root.contains(selection.anchorNode)) return false;
+                      const tail = document.createRange();
+                      tail.setStart(selection.anchorNode, selection.anchorOffset);
+                      tail.setEnd(root, root.childNodes.length);
+                      return tail.toString() === '';
+                    })()
+                    """) as? Bool == true
+                }
+            }
             await Task.yield()
         }
         let trusted = try await editor.webView.evaluateJavaScript("window.padClickWitness") as? [Bool]
         try #require(trusted == [true], "The native click must reach the actual content surface")
-        let refreshDeadline = ContinuousClock.now + .seconds(15)
-        while document.isBusy || !editor.isReady, ContinuousClock.now < refreshDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try #require(!document.isBusy && editor.isReady)
-        var finalSource = try await editor.snapshot()
-        let inputDeadline = ContinuousClock.now + .seconds(5)
-        while finalSource != "Background document q", ContinuousClock.now < inputDeadline {
-            try await Task.sleep(for: .milliseconds(20))
+        try await waitUntil("the editor to finish refreshing") { !document.isBusy && editor.isReady }
+        var finalSource: String?
+        try await waitUntil("the typed text to reach the document") {
             finalSource = try await editor.snapshot()
+            return finalSource == "Background document q"
         }
         let deliveredKeys = try await editor.webView.evaluateJavaScript("window.padKeyWitness") as? [[String: Any]]
         #expect(deliveredKeys?.compactMap { $0["key"] as? String } == ["ArrowDown", " ", "q"])
@@ -269,10 +268,7 @@ struct MarkdownBridgeTests {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: folder)
         }
-        let deadline = ContinuousClock.now + .seconds(15)
-        while document.markdownEditor == nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil("the Markdown editor to mount") { document.markdownEditor != nil }
         let editor = try #require(document.markdownEditor)
         try await ready(editor)
         try #require(window.isKeyWindow)
@@ -476,7 +472,7 @@ struct MarkdownBridgeTests {
             #expect(code == "composition")
         } catch { Issue.record("Unexpected browser error: \(error)") }
         _ = try await editor.webView.evaluateJavaScript("document.querySelector('.ProseMirror').dispatchEvent(new CompositionEvent('compositionend', {bubbles:true})); true")
-        try await Task.sleep(for: .milliseconds(100))
+        try await editor.finishPendingPageMessages()
         #expect(editor.isReady)
         #expect(failures == 0)
         #expect(try await editor.snapshot() == nil)
@@ -497,15 +493,14 @@ struct MarkdownBridgeTests {
         // InkKit refuses an edit while text composition is active.
         _ = try await editor.webView.evaluateJavaScript("document.querySelector('.ProseMirror').dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true})); true")
         editor.pasteAsPlainText("typed")
-        let deadline = ContinuousClock.now + .seconds(5)
-        while received.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitUntil("the refusal to reach the app") { !received.isEmpty }
         _ = try await editor.webView.evaluateJavaScript("document.querySelector('.ProseMirror').dispatchEvent(new CompositionEvent('compositionend', {bubbles:true})); true")
 
         let refusal = try #require(received.first)
         #expect(refusal.code == "composition")
         #expect(refusal.source == .edit)
         #expect(refusal.message.text == "Finish typing, then try again.")
-        try await Task.sleep(for: .milliseconds(100))
+        try await editor.finishPendingPageMessages()
         #expect(received.count == 1)
         #expect(editor.isReady)
         #expect(try await editor.snapshot() == nil)
@@ -619,10 +614,7 @@ struct MarkdownBridgeTests {
         _ = try await editor.snapshot()
         _ = try await editor.webView.evaluateJavaScript("window.editor.snapshot = () => {throw new Error('Unexpected snapshot failure')}; true")
         await #expect(throws: (any Error).self) { _ = try await editor.snapshot() }
-        for _ in 0..<100 {
-            if !editor.isReady { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil("the failed snapshot to disable the editor") { !editor.isReady }
         #expect(!editor.isReady)
         await #expect(throws: (any Error).self) { _ = try await editor.snapshot() }
     }
@@ -651,10 +643,9 @@ struct MarkdownBridgeTests {
         for stale in [false, true] {
             _ = try await editor.webView.evaluateJavaScript("(() => {const scope = window.editor.snapshot(); window.clipboardReply = null; webkit.messageHandlers.host.postMessage({type:'writeClipboard',requestId:'fixture',generation:scope.generation - \(stale ? 1 : 0),documentId:scope.documentId,text:'Replacement',html:'<p>Replacement</p>'}); return true; })()")
             var response: [String: Any]?
-            for _ in 0..<100 {
+            try await waitUntil("the clipboard reply") {
                 response = try await editor.webView.evaluateJavaScript("window.clipboardReply") as? [String: Any]
-                if response != nil { break }
-                try await Task.sleep(for: .milliseconds(10))
+                return response != nil
             }
             #expect(response?["id"] as? String == "fixture")
             #expect(response?["error"] is String)
@@ -679,10 +670,7 @@ struct MarkdownBridgeTests {
         ]) webkit.messageHandlers.host.postMessage({type:'editorWarning', code:'preservation', source:'edit', ...scope});
         true
         """)
-        for _ in 0..<100 {
-            if !feedback.isEmpty { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil("the warning to reach the app") { !feedback.isEmpty }
         #expect(feedback == [PadMarkdownEditorFeedback(code: "preservation", source: .edit)])
         #expect(editor.isReady)
         #expect(try await editor.snapshot() == nil)
@@ -697,10 +685,7 @@ struct MarkdownBridgeTests {
         ]) webkit.messageHandlers.host.postMessage({type:'changed', format:'md', text:'Accepted', ...scope});
         true
         """)
-        for _ in 0..<100 {
-            if !changes.isEmpty { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil("the accepted change to reach the app") { !changes.isEmpty }
         #expect(changes == ["Accepted"])
     }
 
@@ -726,17 +711,11 @@ struct MarkdownBridgeTests {
         let snapshot = document.editorSnapshot
         document.editorSnapshot = { throw PadMarkdownEditorError.unavailable }
         document.save()
-        for _ in 0..<100 {
-            if !document.isBusy { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil("the failed save to finish") { !document.isBusy }
         document.editorSnapshot = snapshot
         let saveError = try #require(document.error)
         _ = try await editor.webView.evaluateJavaScript("window.editor.insertText('Later edit ', 1)")
-        for _ in 0..<100 {
-            if document.editorFeedback == nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil("the edit to clear the feedback") { document.editorFeedback == nil }
         #expect(document.editorFeedback == nil)
         #expect(document.error == saveError)
         #expect(document.text.contains("Later edit"))
@@ -788,16 +767,13 @@ struct MarkdownBridgeTests {
             window.contentView = nil
             defaults.removePersistentDomain(forName: suite)
         }
-        let deadline = ContinuousClock.now + .seconds(15)
-        while document.markdownEditor?.isReady != true, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil("the Markdown editor to be ready") { document.markdownEditor?.isReady == true }
         let editor = try #require(document.markdownEditor)
         try await ready(editor)
         editor.onFeedback(PadMarkdownEditorFeedback(code: "preservation", source: .edit), document.documentID)
         let content = try #require(window.contentView)
         // SwiftUI redraws the newly published feedback on the next run-loop turn.
-        try await Task.sleep(for: .milliseconds(100))
+        await settleRunLoop()
         content.layoutSubtreeIfNeeded()
         let bitmap = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
         content.cacheDisplay(in: content.bounds, to: bitmap)
@@ -808,11 +784,7 @@ struct MarkdownBridgeTests {
         #expect(!editor.ownsFirstResponder)
         document.dismissMessage()
         #expect(document.editorFeedback == nil)
-        let focusDeadline = ContinuousClock.now + .seconds(5)
-        while !editor.ownsFirstResponder, ContinuousClock.now < focusDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(editor.ownsFirstResponder)
+        try await waitUntil("the editor to regain focus") { editor.ownsFirstResponder }
         let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                                               timestamp: ProcessInfo.processInfo.systemUptime,
                                               windowNumber: window.windowNumber, context: nil,
@@ -852,11 +824,9 @@ struct MarkdownBridgeTests {
     }
 
     private func toolbarState(_ editor: PadMarkdownEditorController, contains value: String, active: Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while editor.activeMarks.contains(value) != active, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
+        try await waitUntil("the toolbar state for \(value) to be \(active ? "on" : "off")") {
+            editor.activeMarks.contains(value) == active
         }
-        #expect(editor.activeMarks.contains(value) == active)
     }
 
     @Test func sourcePreservationFormattingReplacementAndSnapshotFailure() async throws {
@@ -923,21 +893,18 @@ struct MarkdownBridgeTests {
         try await ready(editor)
         _ = try await editor.snapshot()
         let inserted = try await editor.webView.evaluateJavaScript("JSON.stringify(window.editor.insertText(' edited', 1) ?? null)") as? String
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !document.text.hasPrefix("Before edited"), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        try #require(document.text.hasPrefix("Before edited"), "insertText returned \(inserted ?? "nil"); text is \(document.text)")
+        try await waitUntil("the edit to reach the document", diagnostics: {
+            "insertText returned \(inserted ?? "nil"); text is \(document.text)"
+        }) { document.text.hasPrefix("Before edited") }
         let edited = document.text
 
         // End the page's process the way macOS does to an idle page, so WebKit reports it to the delegate.
         let process = try #require(editor.webView.value(forKey: "_webProcessIdentifier") as? Int32)
         try #require(process > 0 && Darwin.kill(process, SIGKILL) == 0)
-        let restarted = ContinuousClock.now + .seconds(15)
-        while ContinuousClock.now < restarted {
-            if let current = editor.webView.value(forKey: "_webProcessIdentifier") as? Int32, current != process, current > 0,
-               editor.isReady { break }
-            try await Task.sleep(for: .milliseconds(50))
+        try await waitUntil("the editor to restart after its process ended") {
+            guard let current = editor.webView.value(forKey: "_webProcessIdentifier") as? Int32 else { return false }
+            return current != process && current > 0 && editor.isReady
         }
-        try #require(editor.isReady, "The editor did not restart after its process ended")
         let shown = try await editor.webView.evaluateJavaScript("document.querySelector('.ProseMirror')?.textContent") as? String
         #expect(shown?.hasPrefix("Before edited") == true)
         #expect(!editor.hasEnded)
@@ -1031,7 +998,7 @@ struct MarkdownBridgeTests {
             started = true
             return try await editor.clipboardSnapshot()
         }
-        while !started { await Task.yield() }
+        try await waitUntil("the export to start") { started }
         editor.load("Replacement", documentID: UUID())
         do {
             _ = try await pending.value
@@ -1042,11 +1009,7 @@ struct MarkdownBridgeTests {
     }
 
     private func settled(_ document: PadDocument) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while document.isBusy, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try #require(!document.isBusy, "The editor snapshot did not finish")
+        try await waitUntil("the editor snapshot to finish") { !document.isBusy }
         #expect(document.error == nil)
     }
 
@@ -1069,11 +1032,7 @@ struct MarkdownBridgeTests {
         }
         editor.load("", documentID: UUID())
         try await ready(editor)
-        let focusDeadline = ContinuousClock.now + .seconds(5)
-        while !window.isKeyWindow, ContinuousClock.now < focusDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try #require(window.isKeyWindow)
+        try await waitUntil("the window to become key") { window.isKeyWindow }
         let queued = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift,
                                                   timestamp: 1, windowNumber: window.windowNumber, context: nil,
                                                   characters: "I", charactersIgnoringModifiers: "i", isARepeat: false, keyCode: 34))
@@ -1164,16 +1123,13 @@ struct MarkdownBridgeTests {
         editor.load(source, documentID: document.documentID)
         try await ready(editor)
         editor.presentLink()
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !editor.showingLink, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(editor.showingLink)
+        try await waitUntil("the link popover to show") { editor.showingLink }
         let rect = try #require(editor.linkRect)
         #expect(rect.height > 0)
         #expect(rect.minY >= 0 && rect.maxY <= editor.webView.bounds.height)
         #expect(try await editor.webView.evaluateJavaScript("window.editor.snapshot().text") as? String == source)
         if ProcessInfo.processInfo.environment["PAD_QA_OUTPUT"] != nil {
+            // Only the QA screenshots wait here, for the popover's animation, which reports no end.
             try await Task.sleep(for: .milliseconds(400))
             for (index, capturedWindow) in NSApp.windows.filter({ $0.isVisible }).enumerated() {
                 guard let content = capturedWindow.contentView,
@@ -1215,17 +1171,15 @@ struct MarkdownBridgeTests {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: file)
         }
-        try await Task.sleep(for: .milliseconds(100))
+        await settleRunLoop()
+        window.contentView?.layoutSubtreeIfNeeded()
         let frame = window.frame
         let editorHeight = editor.webView.bounds.height
         let retained = "A few things to keep\n\nA thought for later. Unsaved café 🌍\n"
         document.editorSnapshot = { retained }
         try FileManager.default.removeItem(at: file)
         document.refreshIfNeeded()
-        let deadline = ContinuousClock.now + .seconds(5)
-        while alerts.alerts.isEmpty, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil("the missing file alert") { !alerts.alerts.isEmpty }
         // A missing file needs a decision, so it is a sheet on this window and never a panel message.
         #expect(alerts.alerts == [expectedAlert(CocoaError(.fileReadNoSuchFile), during: .read)])
         #expect(alerts.windows.first == window)
@@ -1237,7 +1191,8 @@ struct MarkdownBridgeTests {
         // A small problem is a pill inside the editor card, so neither the window nor the editor moves.
         #expect(!document.rename(to: "bad/name"))
         #expect(document.error == PadError.invalidName.message())
-        try await Task.sleep(for: .milliseconds(150))
+        await settleRunLoop(turns: 3)
+        window.contentView?.layoutSubtreeIfNeeded()
         #expect(window.frame == frame)
         #expect(abs(editor.webView.bounds.height - editorHeight) <= 1)
         #expect(!window.isOpaque && window.backgroundColor == .clear)
@@ -1261,8 +1216,7 @@ struct MarkdownBridgeTests {
         window.orderOut(nil)
         #expect(!window.isVisible)
         document.show()
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(window.isVisible)
+        try await waitUntil("the window to show again") { window.isVisible }
         #expect(window.frame == frame)
         #expect(document.error != nil)
         #expect(document.text == retained)
@@ -1270,7 +1224,8 @@ struct MarkdownBridgeTests {
         #expect(document.error == nil)
         // Focusing the window again rereads the missing file without repeating the alert.
         document.refreshIfNeeded()
-        try await Task.sleep(for: .milliseconds(200))
+        // The refresh holds the document busy until it has read the file and reported what it found.
+        try await waitUntil("the refresh to finish") { !document.isBusy }
         #expect(alerts.alerts.count == 1)
         #expect(window.frame == frame)
     }
@@ -1309,8 +1264,7 @@ struct MarkdownBridgeTests {
         #expect(document.plainText.contains("Typed "))
         #expect(document.blocks.count == 2)
         #expect(typed == (try PadRichText.text(for: document)), "Snapshots are stored in canonical form")
-        let deadline = ContinuousClock.now + .seconds(5)
-        while changes.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitUntil("the typed text to be reported as a change") { !changes.isEmpty }
         #expect(try PadRichText.document(from: #require(changes.last)) == document)
 
         editor.format(.alignRight)
@@ -1401,10 +1355,7 @@ struct MarkdownBridgeTests {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: folder)
         }
-        let deadline = ContinuousClock.now + .seconds(15)
-        while document.markdownEditor == nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil("the Markdown editor to mount") { document.markdownEditor != nil }
         let editor = try #require(document.markdownEditor)
         try await ready(editor)
         #expect(document.currentFormat == .rtf)
@@ -1421,19 +1372,11 @@ struct MarkdownBridgeTests {
     }
 
     private func loadedFormat(_ editor: PadMarkdownEditorController, is format: PadFormat) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while editor.documentFormat != format, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try #require(editor.documentFormat == format)
+        try await waitUntil("the editor to load \(format) content") { editor.documentFormat == format }
     }
 
     private func ready(_ editor: PadMarkdownEditorController) async throws {
-        let deadline = ContinuousClock.now + .seconds(15)
-        while !editor.isReady, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        try #require(editor.isReady, "The bundled Markdown editor did not become ready")
+        try await waitUntil("the bundled Markdown editor to become ready") { editor.isReady }
     }
 }
 

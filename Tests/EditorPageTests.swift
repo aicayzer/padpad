@@ -184,7 +184,7 @@ private final class SchemeTask: NSObject, @MainActor WKURLSchemeTask {
         #expect(reported?["source"] as? String == PadEditorPage.url.absoluteString)
         #expect((reported?["stack"] as? String)?.isEmpty == false)
 
-        for _ in 0..<50 where log.errors.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitUntil("the page error to reach the app") { !log.errors.isEmpty }
         guard case .script(let message) = log.errors.first as? PadMarkdownEditorError else {
             Issue.record("Expected a script error, got \(log.errors)")
             return
@@ -213,7 +213,7 @@ private final class SchemeTask: NSObject, @MainActor WKURLSchemeTask {
         let warning = PadPageError(message: message, thrown: reported?["thrown"] as? Bool ?? true)
         #expect(warning.isHarmless)
 
-        try await Task.sleep(for: .milliseconds(100))
+        try await editor.finishPendingPageMessages()
         #expect(log.errors.isEmpty)
         #expect(editor.isReady)
         #expect(try await editor.snapshot() == nil)

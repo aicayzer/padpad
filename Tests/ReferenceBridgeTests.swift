@@ -15,12 +15,8 @@ import WebKit
     }
 
     /// Waits for the page to report a condition, since images resolve and load asynchronously.
-    private func eventually(_ editor: PadMarkdownEditorController, _ condition: String) async throws -> Bool {
-        for _ in 0..<150 {
-            if try await value(editor, "return Boolean(\(condition))") as? Bool == true { return true }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        return false
+    private func waitForPage(_ editor: PadMarkdownEditorController, _ step: String, _ condition: String) async throws {
+        try await waitUntil(step) { try await value(editor, "return Boolean(\(condition))") as? Bool == true }
     }
 
     @Test func imagesShowCopyAndPrintThroughTheNativeScheme() async throws {
@@ -39,12 +35,12 @@ import WebKit
 
         let loaded = "document.querySelectorAll('img').length === 2 && "
             + "Array.from(document.querySelectorAll('img')).every(image => image.complete && image.naturalWidth === 1)"
-        #expect(try await eventually(editor, loaded))
+        try await waitForPage(editor, "both images to load", loaded)
         let sources = try await value(editor, "return Array.from(document.querySelectorAll('img'), image => image.src)") as? [String]
         #expect(sources?.count == 2)
         #expect(sources?.allSatisfy { $0.hasPrefix(PadEditorReferences.scheme + "://") } == true)
-        #expect(try await eventually(editor, "document.querySelector('[data-inkkit-file-kind=\"missing\"]')"))
-        #expect(try await eventually(editor, "document.querySelector('[data-inkkit-file-appearance=\"placeholder\"]')"))
+        try await waitForPage(editor, "the missing file card", "document.querySelector('[data-inkkit-file-kind=\"missing\"]')")
+        try await waitForPage(editor, "the placeholder card", "document.querySelector('[data-inkkit-file-appearance=\"placeholder\"]')")
         // Showing images leaves the document unchanged.
         #expect(try await editor.snapshot() == nil)
 

@@ -191,9 +191,10 @@ import Testing
         _ = try fixture.conflictingFile(in: document)
         document.save()
         #expect(alerts.alerts.count == 1)
-        for _ in 0..<50 where requests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        // The recorder answers the alert before `save()` returns, so a refusal starts no command to wait for.
+        if confirms { try await waitUntil("the Save As command to ask for a file") { !requests.isEmpty } }
+        try await waitUntil("the document to finish") { !document.isBusy }
         #expect(requests == (confirms ? ["conflict.txt"] : []))
-        #expect(!document.isBusy)
         #expect(document.text == "local edit")
     }
 
@@ -211,9 +212,9 @@ import Testing
         try Data("Rich".utf8).write(to: rich)
         document.open(rich)
         #expect(alerts.alerts == [PadError.unsupported.alert(during: .open)])
-        for _ in 0..<50 where requests == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil("the open command to ask for a file") { requests == 1 }
+        try await waitUntil("the document to finish") { !document.isBusy }
         #expect(requests == 1)
-        #expect(!document.isBusy)
     }
 
     @Test func panelMessagesNeverBlockEditingAndClearWhenDismissedOrFixed() throws {

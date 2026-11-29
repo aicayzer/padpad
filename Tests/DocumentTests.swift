@@ -5,10 +5,14 @@ import Testing
 
 @MainActor
 @Suite struct PadTests {
-    /// Waits for a timer-driven change without assuming how soon a busy main actor runs it.
-    private func eventually(_ condition: () -> Bool) async throws -> Bool {
-        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
-        return condition()
+    /// Returns once every notice timer started before the call has had its turn. A probe notice on another
+    /// document expires after any notice of the same length that began earlier, so the wait ends only when the
+    /// earlier timers have run or were cancelled.
+    private func letEarlierNoticeTimersRun(duration: Duration) async throws {
+        let (probe, root, _, _) = try fixture(noticeDuration: duration)
+        defer { try? FileManager.default.removeItem(at: root) }
+        probe.notice = "Probe"
+        try await waitUntil("the probe notice to expire") { probe.notice == nil }
     }
 
     private func fixture(
@@ -101,9 +105,9 @@ import Testing
         files.text = "draft"
         files.save()
         #expect(files.notice == "Saved")
-        #expect(try await eventually { files.notice == nil })
+        try await waitUntil("the notice to expire") { files.notice == nil }
         #expect(!files.rename(to: "../invalid"))
-        try await Task.sleep(for: .milliseconds(100))
+        try await letEarlierNoticeTimersRun(duration: .milliseconds(30))
         #expect(files.error == PadError.invalidName.message())
     }
 
@@ -115,7 +119,7 @@ import Testing
         files.newFile()
         #expect(files.notice == nil)
         #expect(!files.rename(to: "../invalid"))
-        try await Task.sleep(for: .milliseconds(100))
+        try await letEarlierNoticeTimersRun(duration: .milliseconds(30))
         #expect(files.error == PadError.invalidName.message())
     }
 
@@ -281,10 +285,10 @@ import Testing
         files.text = "draft"
         files.save()
         files.holdNotice(true)
-        try await Task.sleep(for: .milliseconds(100))
+        try await letEarlierNoticeTimersRun(duration: .milliseconds(30))
         #expect(files.notice == "Saved")
         files.holdNotice(false)
-        #expect(try await eventually { files.notice == nil })
+        try await waitUntil("the released notice to expire") { files.notice == nil }
         #expect(!files.noticeRevealsFile)
     }
 
@@ -855,8 +859,7 @@ import Testing
         #expect(files.isBusy)
         files.commandNew()
         selection.complete(url)
-        // The picker task resumes on the next main-actor turn.
-        while files.isBusy { await Task.yield() }
+        try await waitUntil("the picker to finish") { !files.isBusy }
         #expect(files.url == url)
         #expect(files.text == "opened document")
     }

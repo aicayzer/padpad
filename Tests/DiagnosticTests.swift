@@ -252,8 +252,9 @@ import Testing
         source.onReport = { [weak source] in source?.diagnosticGeneration += 1 }
         diagnostics.register(source)
         diagnostics.captureIncident(from: source)
-        for _ in 0..<20 { await Task.yield() }
-        #expect(source.reportRequests == 1)
+        // The capture finishes in the same main-actor turn as its report request, so once the request is seen the
+        // capture has already decided whether to keep the report.
+        try await waitUntil("the incident capture to ask the source for a report") { source.reportRequests == 1 }
         source.onReport = nil
         let data = try #require(await diagnostics.report())
         let report = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])

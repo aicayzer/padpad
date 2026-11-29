@@ -82,12 +82,12 @@ struct PanelTests {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: folder)
         }
-        try await eventually("Markdown editor mounting", attempts: 500) { document.markdownEditor?.isReady == true }
+        try await eventually("Markdown editor mounting") { document.markdownEditor?.isReady == true }
         panel.contentView?.layoutSubtreeIfNeeded()
         #expect(panel.contentMinSize.width == 520)
         #expect(panel.contentMinSize.height >= 320)
         panel.setContentSize(NSSize(width: 520, height: 540))
-        try await settle()
+        await settleRunLoop()
         #expect(panel.frame.width == 520)
         #expect(panel.contentMinSize.width == 520)
     }
@@ -160,7 +160,7 @@ struct PanelTests {
         let window = try #require(first.nativeWindow)
         #expect(window.styleMask.contains(.miniaturizable))
         #expect(window.collectionBehavior.contains(.fullScreenPrimary))
-        try await settle()
+        await settleRunLoop()
         #expect(window is PadFileWindow)
         #expect(!window.isExcludedFromWindowsMenu)
         for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -171,7 +171,7 @@ struct PanelTests {
         // The hosted test app cannot reliably take foreground activation on Atlas.
         // Exercise document operations with native windows; UI tests cover actual typing/focus.
         first.text = "First saved"
-        try await settle()
+        await settleRunLoop()
         first.save()
         #expect(try String(contentsOf: firstURL, encoding: .utf8) == "First saved")
         #expect(!first.rename(to: "second"))
@@ -193,7 +193,7 @@ struct PanelTests {
             try await eventually("close decision completed") { !first.isBusy }
         }
         first.text = "First saved pending"
-        try await settle()
+        await settleRunLoop()
         try await clickCloseDecision("Cancel")
         #expect(workspace.documents.contains { $0 === first })
         #expect(first.isDirty)
@@ -204,7 +204,7 @@ struct PanelTests {
         #expect(workspace.document(at: firstURL)?.text == "First saved pending")
         let reopened = try #require(workspace.document(at: firstURL))
         reopened.text = "Discard this edit"
-        try await settle()
+        await settleRunLoop()
         reopened.close()
         let reopenedWindow = try #require(reopened.nativeWindow)
         try await eventually("discard confirmation") { reopenedWindow.attachedSheet != nil }
@@ -300,7 +300,7 @@ struct PanelTests {
         #expect(document.documentID == originalID)
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             settingsWindow.appearance = NSAppearance(named: appearance)
-            try await settle()
+            await settleRunLoop()
             try capture(settingsWindow, name: "settings-\(name)")
         }
         // Opening an already-visible Pad must preserve its file even outside the reuse interval.
@@ -320,12 +320,12 @@ struct PanelTests {
         panel.contentView?.layoutSubtreeIfNeeded()
         let noticeFrame = scrollView.frame
         try await eventually("notice expiration") { document.notice == nil }
-        try await settle()
+        await settleRunLoop()
         panel.contentView?.layoutSubtreeIfNeeded()
         #expect(scrollView.frame == noticeFrame)
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             panel.appearance = NSAppearance(named: appearance)
-            try await settle()
+            await settleRunLoop()
             try capture(panel, name: "editor-\(name)")
         }
 
@@ -387,25 +387,19 @@ struct PanelTests {
         return panel.performKeyEquivalent(with: event)
     }
 
-    private func eventually(_ step: String, attempts: Int = 100, diagnostics: @MainActor () -> String = { "" },
+    /// Waits like `waitUntil`, and when the wait times out also reports the state of every window and of app activation.
+    private func eventually(_ step: String, diagnostics: @MainActor () -> String = { "" },
                             sourceLocation: SourceLocation = #_sourceLocation,
                             _ condition: @MainActor () -> Bool) async throws {
-        for _ in 0..<attempts {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let windows = NSApp.windows.map { window in
-            let responder = window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
-            return "\(type(of: window)) #\(window.windowNumber) key=\(window.isKeyWindow) visible=\(window.isVisible) activeSpace=\(window.isOnActiveSpace) occlusion=\(window.occlusionState.rawValue) firstResponder=\(responder)"
-        }.joined(separator: "\n")
-        let key = NSApp.keyWindow.map { String($0.windowNumber) } ?? "nil"
-        let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
-        let diagnostic = "Step: \(step). appActive=\(NSApp.isActive) appKeyWindow=\(key) foreground=\(frontmost)\n\(diagnostics())\n\(windows)"
-        try #require(condition(), Comment(rawValue: diagnostic), sourceLocation: sourceLocation)
-    }
-
-    private func settle() async throws {
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil(step, diagnostics: {
+            let windows = NSApp.windows.map { window in
+                let responder = window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+                return "\(type(of: window)) #\(window.windowNumber) key=\(window.isKeyWindow) visible=\(window.isVisible) activeSpace=\(window.isOnActiveSpace) occlusion=\(window.occlusionState.rawValue) firstResponder=\(responder)"
+            }.joined(separator: "\n")
+            let key = NSApp.keyWindow.map { String($0.windowNumber) } ?? "nil"
+            let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
+            return "appActive=\(NSApp.isActive) appKeyWindow=\(key) foreground=\(frontmost)\n\(diagnostics())\n\(windows)"
+        }, sourceLocation: sourceLocation, condition)
     }
 
     private func capture(_ window: NSWindow, name: String) throws {

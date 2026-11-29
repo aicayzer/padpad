@@ -21,7 +21,7 @@ struct PadRecoveredDraft: Codable, Equatable, Sendable {
 final class PadRecoveredDrafts {
     let folder: URL
 
-    static var defaultFolder: URL {
+    nonisolated static var defaultFolder: URL {
         URL.applicationSupportDirectory.appending(path: "Recovered Drafts", directoryHint: .isDirectory)
     }
 

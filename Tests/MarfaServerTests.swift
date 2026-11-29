@@ -31,7 +31,8 @@ struct MarfaServerTests {
                                       drainer: { _ in nil })
         let workspace = PadWorkspace(settings: AppSettings(defaults: defaults), defaults: defaults,
                                      presentsWindows: false, defaultFolder: root, presentAlert: AlertRecorder().present,
-                                     marfa: library)
+                                     marfa: library,
+                                     recoveredDrafts: PadRecoveredDrafts(folder: root.appending(path: "Recovered Drafts")))
         let pad = workspace.quickPad
         let pause = ManualPause()
         pad.marfaPause = pause

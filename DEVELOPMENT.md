@@ -98,7 +98,8 @@ Workflow `CI` runs on pull requests, not on pushes to `main`. A superseded run i
 | Changes | Always | `scripts/ci-scope.mjs` lists the changed paths and picks the lanes below. A path no rule names runs every lane, and so does a change to the workflow or the script. |
 | Editor | `editor/` changed | Typecheck, test and build the editor on Linux. |
 | Scripts | `scripts/`, `ci_scripts/` or `project.yml` changed | Syntax of the release and signing scripts, and the release tag rules, on Linux. |
-| App | Anything that can change the app or the unit tests | Generated-project check, the Native plan with window suites, and a Release build. |
+| App | Anything that can change the app or the unit tests | Generated-project check, and the Native plan with window suites. |
+| Release | Anything that can change what the UI tests drive, and the pull request is not a draft | A Release build, beside the App lane, since optimizing the Marfa package's generated types alone takes over 12 minutes on the runner. |
 | ui (UIEditor), ui (UIShell), ui (UISettings) | Anything that can change what the UI tests drive, and the pull request is not a draft | One job per plan, in parallel. |
 
 What each kind of change runs:
@@ -110,7 +111,7 @@ What each kind of change runs:
 | A new or removed unit test file, with its lines in the generated project | App |
 | `scripts/`, `ci_scripts/` | Scripts |
 | `editor/` tests (`*.test.ts`, `editor/test/`, `vitest.config.ts`) | Editor |
-| `UITests/`, the UI test plans, the app, the other editor files, `Config/`, `project.yml` | Every lane the change reaches, including UI |
+| `UITests/`, the UI test plans, the app, the other editor files, `Config/`, `project.yml` | Every lane the change reaches, including Release and UI |
 
 The UI lanes skip a change only when it cannot reach the app or the UI test bundle. The fixtures that `project.yml` lists for `PadUITests` count as UI files, a generated-project change counts as unit-test-only only when every changed line names a unit test file, and `project.yml` always runs the UI lanes. When a rule is in doubt, extend `scripts/ci-scope.test.mjs` and let the change run.
 

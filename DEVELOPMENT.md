@@ -95,6 +95,31 @@ The UI lanes skip a change only when it cannot reach the app or the UI test bund
 
 When the editor or the generated-project check fails on a pull request, it cancels the run, so the macOS lanes stop and **CI result** goes red.
 
+#### Run times
+
+Measured on the hosted `xcode-27` runners from the pull request runs between October 30 and November 29, 2026 (39 runs, jobs from the latest 30). Times are minutes.
+
+| Lane | Median | p90 | Queue p90 |
+| --- | --- | --- | --- |
+| Changes, Editor | 0.1, 0.3 | 0.1, 0.3 | 0.0 |
+| App | 5.2 | 6.4 | 1.9 |
+| ui (UIEditor) | 14.2 | 16.7 | 1.9 |
+| ui (UISettings) | 11.9 | 13.4 | 0.2 |
+| ui (UIShell) | 11.3 | 13.2 | 6.0 |
+
+A passing pull request that ran every lane took a median of 16.7 minutes and a p90 of 35.5, because the UI lanes run in parallel and a queued macOS runner adds to the slowest one.
+
+| Change | Before | After |
+| --- | --- | --- |
+| Unit tests only (new test file and its project lines) | App and three UI lanes, about 16 minutes | App only, 6 minutes |
+| `scripts/` and editor tests only | App and three UI lanes, about 16 minutes | Scripts and Editor, 29 seconds |
+| A failed editor check | Red after every macOS lane finished | Red in about 26 seconds, macOS lanes not started |
+| A stale generated project | Three UI lanes kept running for about 13 more minutes | Run stopped at about 5 minutes |
+
+The "after" figures come from throwaway pull requests against the branch that introduced these rules. Pushes to `main` run no CI.
+
+The three UI lanes are each close to the 10 minute guideline, so a change that reaches the UI waits about 14 minutes. A fourth shard, caches for build products and retries were considered and left out: the App lane is only about 5 minutes, the queue p90 is 2 minutes or less for most lanes, and no lane failed for a reason a retry would hide. Add package caching when the Marfa Swift package becomes a dependency and a measured resolve step costs more than a minute.
+
 A failing lane uploads its logs and `.xcresult` bundles for seven days. Passing runs upload nothing.
 
 Public pull requests use hosted CI. Do not attach personal persistent runners. Required CI must pass before merging; native interaction checks are also needed for changes to focus, save, rename, close, or window behavior.

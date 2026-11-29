@@ -74,10 +74,9 @@ final class PadWorkspace {
     /// text opens in a draft window of its own, never over the quick pad's text, saying why, and is kept on disk until
     /// the person saves it as a file or discards it. True once every write's text is in a draft on disk, so the writes
     /// leave the queue; a crash before then leaves them, and the next look shows the same drafts, never a second window
-    /// for the same writes. False while PadPad
-    /// quits or resets, so it is shown at a later look or the next launch, and while it can't be kept on disk: the
-    /// draft still opens and says so, and its writes stay in the queue, and the quick pad keeps them, until a later
-    /// look keeps it or the person decides.
+    /// for the same writes. False while PadPad quits or resets, so it is shown at a later look or the next launch, and
+    /// while it can't be kept on disk: the draft still opens and says so, its writes stay in the queue, and the quick
+    /// pad keeps them, until a later look keeps it or the person decides.
     func recover(_ recovery: PadMarfaRecovery) -> Bool {
         guard !isTransitioning, !isTerminating else { return false }
         if let kept = quickPad.takeMarfaFailure(recovery) { return kept }

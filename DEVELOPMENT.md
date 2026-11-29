@@ -53,6 +53,23 @@ xcodebuild -project Pad.xcodeproj -scheme Pad -testPlan Native -destination 'pla
 
 A unit test never sleeps for a fixed time. To wait for something to happen, such as the editor becoming ready or a save finishing, call `waitUntil` from `Tests/Waiting.swift` with the condition. It returns as soon as the condition holds and fails the test at its deadline. To let AppKit and SwiftUI catch up with a change that has no observable result, call `settleRunLoop()`. To show that something did not happen, first wait for a signal that the work which could have caused it has finished, such as `!document.isBusy` or a script round trip through `finishPendingPageMessages()`, and then assert the absence.
 
+The Marfa suites (`Tests/MarfaTests.swift`) use the `marfa-swift` package's fake working copy and in-memory keychain, so they need no server and run in the Native plan.
+
+### Marfa server test
+
+`MarfaServerTests` runs the quick pad against a real Marfa server through the real working copy: it creates a pad in the feed, updates it, saves it to the library, reads it back, then queues an edit while the server is out of reach and drains it when the server returns. It reports as skipped unless the test process has a server address and an API key:
+
+- `TEST_RUNNER_MARFA_API_URL` is the server's address.
+- `TEST_RUNNER_MARFA_API_KEY` is an API key for it that can write `core.note`.
+
+The test writes items on that server, tagged `pad-test-` and a random suffix, and deletes them at the end. Point it only at a throwaway test server, never at a Marfa that holds anyone's work. It uses no keychain.
+
+```sh
+TEST_RUNNER_MARFA_API_URL=https://marfa.example.test TEST_RUNNER_MARFA_API_KEY=... \
+  xcodebuild -project Pad.xcodeproj -scheme Pad -testPlan Native -destination 'platform=macOS' \
+  -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO -only-testing:PadTests/MarfaServerTests test
+```
+
 ### Window and UI tests
 
 Window tests and UI tests take over the keyboard, mouse and windows of the session they run in, so run them only in an isolated GUI session on a machine you are not using. Each refuses to run unless the session declares itself isolated:

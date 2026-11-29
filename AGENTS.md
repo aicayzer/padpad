@@ -1,6 +1,6 @@
 # PadPad
 
-PadPad is a native macOS app for editing individual plain text, Markdown and RTF files. It has no note library, CLI, updater, or integration with another app. Two Shortcuts actions (`App/PadIntents.swift`) are its only automation: Show PadPad, and Add to PadPad, which appends text to the quick pad's draft and shows it.
+PadPad is a native macOS app for editing individual plain text, Markdown and RTF files. It keeps no note library of its own and has no CLI or updater. Its one link to another app is optional: a person can keep quick-pad drafts in their Marfa (see [Marfa](#marfa)). Two Shortcuts actions (`App/PadIntents.swift`) are its only automation: Show PadPad, and Add to PadPad, which appends text to the quick pad's draft and shows it.
 
 Commands, tests and CI are in [DEVELOPMENT.md](DEVELOPMENT.md); distribution is in [RELEASING.md](RELEASING.md). This file holds the rules and product behavior those files do not.
 
@@ -29,7 +29,7 @@ Commands, tests and CI are in [DEVELOPMENT.md](DEVELOPMENT.md); distribution is 
 
 ### Scratch text
 
-Scratch text is intentionally temporary, because the quick pad is a scratch surface and not a library.
+Scratch text is intentionally temporary, because the quick pad is a scratch surface and not a library. This section describes the default, with Marfa off; [Marfa](#marfa) says what changes when drafts are kept there.
 
 - Defaults: drafts kept until cleared (not saved to the folder), clearing 30 minutes after closing.
 - Closing hides the quick pad. Reopening within the configured time away restores the text. Reopening after expiry starts a new empty draft, with no recovery archive or discard prompt. This applies to a saved file in the quick pad too: the file stays on disk, and the pad starts fresh. A saved file with unsaved edits never clears.
@@ -77,7 +77,7 @@ Scratch text is intentionally temporary, because the quick pad is a scratch surf
 ### Onboarding and reset
 
 - Onboarding appears on the first intentional opening of an empty draft, never on background launch or file opening. Next opens shortcut practice. Done stays disabled until the configured global shortcut succeeds, Return performs the enabled primary action, and arrow keys move between the two pages without completing practice. Skip stays available without a configured shortcut. Replay preserves the current document.
-- Reset App resets preferences, shortcuts, History and onboarding without deleting writing or saved files. Capture every live editor before reset or termination.
+- Reset App resets preferences, shortcuts, History and onboarding without deleting writing or saved files. It signs out of Marfa first and restores the Marfa settings; if Marfa holds changes it hasn't sent, the person confirms, and cancelling stops the reset. Capture every live editor before reset or termination.
 
 ### Settings
 
@@ -86,6 +86,21 @@ Scratch text is intentionally temporary, because the quick pad is a scratch surf
 - **Editor:** Text (Limit text width, Column width); Formats (Enabled formats, Default format, Show format switch).
 - **Files:** Saving (Save to, Folder, Copy path after saving); Drafts (Drafts, Clear draft); Names (Name pattern, Restart numbering each day). Save to offers `PadSaveDestination`; each case decides which rows follow it and whether rich text is converted on the way (`convertsRichText`).
 - **Shortcuts** and **About** hold the shortcut recorders, diagnostics and Reset App.
+
+### Marfa
+
+PadPad can keep quick-pad drafts as items in a person's Marfa. It stays dark until Settings offers it: the destination defaults to Off, and no Settings control changes it yet. With Off, or while signed out, PadPad behaves as described everywhere else in this file.
+
+- **Settings** (`PadMarfaSettings`, `pad.marfa.*` in preferences): destination Off, Feed or Library; the server address; the type of new pads (`core.note`); default tags; default properties as a JSON object; and PadPad's tag (`pad`, never empty).
+- **What goes to Marfa:** only the quick pad's unsaved Markdown and plain-text drafts. File windows, a draft saved as a file, and RTF stay on the Mac. A pad is one item: its text is the type's body field and its title is the pad's name if renamed, else its first line without Markdown heading marks, up to 120 characters.
+- **When it writes:** the first text that isn't blank creates the item, in the destination's tier, with PadPad's tag, the default tags and the default properties; later edits send only the title and text. Edits go after a pause in typing, when the pad closes, on New Draft and before quitting. Save moves a feed item to the library, or sends a library pad at once, then confirms "Saved to Marfa". Save As still writes a file, and the pad stops being kept in Marfa.
+- **Nothing waits on the network.** Every write lands in the working copy's queue on this Mac, which sends it when the server answers. Being offline shows no problem. Typing, closing, clearing and quitting wait only for the queue.
+- **Clearing:** a draft whose text is in the copy clears after its time away like any other, and its item stays in Marfa. The one-time clearing alert then says the draft is in Marfa. A draft whose text didn't reach the copy never clears.
+- **Versions:** while PadPad is the only writer, an edit is a plain update on the version the copy holds, so PadPad never conflicts with itself. When another device changed the item, a pad with nothing unsent reloads it, and a pad with unsent text sends it as read on the version it showed, so the server merges. If the server keeps both versions, the pad follows the copy that holds its text and says so.
+- **Failures keep the text.** A pad deleted in Marfa stops sending and says so; Save sends it as a new item. A refused change stops sending until Save tries again. A server on another contract shows "PadPad needs an update to work with this Marfa." A type the sign-in can't write says to choose another.
+- **Tag:** PadPad lists, searches and reopens only items of its type that carry its tag, adds the tag to every pad it creates, and never removes it. Changing the tag affects new pads and listings, not existing items. The tag limits what PadPad shows, not what it reaches: the sign-in reaches every item of the type, and the copy on this Mac holds all of them.
+- **Sign-in** takes the server's address, then signs in through the browser or with a code approved on any device. PadPad asks only to write its type (`<type>:write`). The sign-in is kept in the keychain under the bundle identifier, so PadPad Dev never reads PadPad's, and the browser returns to `<bundle identifier>:/signed-in`.
+- **Sign-out** reads the writes the server hasn't taken and, if there are any, asks first with the number of pads they change. It then ends the sign-in and removes the copy, losing exactly those writes. The open pad stays as a local draft.
 
 ## Document safety
 
@@ -97,6 +112,7 @@ Scratch text is intentionally temporary, because the quick pad is a scratch surf
 - `App/Document/` owns document state, persistence, naming, format conversion and the windows. `PadDocument` keeps its state in `PadDocument.swift`, with one extension file per concern: editor bridge, quick-pad lifecycle, format switching, and files. `PadDraftSettings` holds the Files settings and the formats Editor shares, for every document. `PadRecentPads` keeps the History list. `PadWindowInput` holds the keyboard and focus handling both window types share. `PadReferences` finds and reads the images and notes a document refers to, and `PadFolderAccess` keeps folder grants. `App/Editor/` owns the offline InkKit bridge (Markdown and RTF), the page's scheme handler and error rule (`PadEditorPage`), each editor's image cache and scheme handler (`PadEditorReferences`), and focus helpers.
 - `editor/` is a thin host bootstrap for `@withmarfa/inkkit`, bundled offline. [editor/BRIDGE.md](editor/BRIDGE.md) defines the bridge protocol. InkKit owns Markdown preservation, tables, clipboard conversion and optional managed images, so a shared-engine fix and its regression test belong in the InkKit repository. Tests here check the package facade.
 - The app delegate owns the lifecycle through `PadWorkspace`, which retains the quick pad and the independent file documents. Menus target the focused document; Settings configure the quick pad and shared preferences.
+- `App/Marfa/` keeps drafts in Marfa through the `marfa-swift` package, pinned to an exact version because it speaks one Marfa contract: `PadMarfaSettings`, `PadMarfaSignIn` (sign-in over the package's `Authorization`), and `PadMarfaLibrary`, which owns the one working copy in Application Support, hydrates the types the sign-in reaches in both tiers, and follows its changes. `PadDocument+Marfa.swift` links the quick pad to its item and decides what each send is. Tests use the package's `MarfaTesting` fake copy and in-memory keychain, and inject the typing pause, so nothing touches a server, the keychain or a clock. The package's core ships for Apple silicon only.
 - `project.yml` is the source for identity and build configuration. The generated `Pad.xcodeproj` and shared schemes are committed for Xcode Cloud; regenerate and commit them together, because CI fails if they differ.
 - Release is PadPad with the standard icon. Debug is PadPad Dev, with its own identity, preferences, shortcut and DEV icon. Test hosts use disposable storage, disable global shortcuts and never join the Dock: only the app's own `AppSettings` (`ownsActivationPolicy`) changes the activation policy.
 

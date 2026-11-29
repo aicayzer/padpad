@@ -10,6 +10,8 @@ final class PadWorkspace {
     let settings: AppSettings
     /// Folders the person let PadPad read, for images and linked notes. Shared by every document.
     let folderAccess: PadFolderAccess
+    /// The files the quick pad saved or opened, for History.
+    let recentPads: PadRecentPads
     private(set) var documents: [PadDocument] = []
     private var focusedDocument: PadDocument
     private let defaults: UserDefaults
@@ -26,6 +28,7 @@ final class PadWorkspace {
         self.presentsWindows = presentsWindows
         self.presentAlert = presentAlert
         folderAccess = PadFolderAccess(defaults: defaults)
+        recentPads = PadRecentPads(defaults: defaults)
         let pad = PadDocument(defaults: defaults, defaultFolder: defaultFolder,
                               presentsWindow: presentsWindows, noticeDuration: noticeDuration,
                               presentAlert: presentAlert)
@@ -153,6 +156,7 @@ final class PadWorkspace {
         }
         KeyboardShortcuts.reset(.pad)
         folderAccess.reset()
+        recentPads.reset()
         quickPad.resetQuickPadPreferences()
         settings.resetPreferences(from: NSApp.keyWindow)
         if let error = settings.activationPolicyError { resetError = error }

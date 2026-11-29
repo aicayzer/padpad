@@ -461,3 +461,5 @@ window.addEventListener("keydown", (event) => {
 });
 // The native host installs the page's error listeners before this bundle runs (`PadMarkdownEditorController`).
 post({ type: "ready" });
+
+export const proof: number = "proof"

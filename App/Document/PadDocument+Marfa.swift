@@ -55,6 +55,9 @@ final class PadMarfaLink {
     var refused = false
     /// A conflict moved PadPad's text to a copy the server made, which this copy hasn't read yet.
     var awaitingCopy = false
+    /// Items the pad left for a copy a conflict made. Writes queued for them are still answered, and a later
+    /// conflict on one moves the pad to the newer copy.
+    var earlier: Set<String> = []
     /// The type the item was created with. Changing the setting affects new pads only.
     let type: String
 
@@ -70,7 +73,13 @@ extension PadDocument {
     /// Whether this draft is kept in Marfa: a quick-pad draft with no file, in Markdown or plain text, with a
     /// destination chosen and a sign-in kept. RTF stays on this Mac.
     var keepsInMarfa: Bool {
-        isQuickPad && url == nil && currentFormat != .rtf && marfa?.keepsPads == true
+        choosesMarfa && marfa?.isSignedIn == true
+    }
+
+    /// Whether the person chose to keep this draft in Marfa, signed in or not, so Marfa's problems concern it.
+    var choosesMarfa: Bool {
+        guard let marfa else { return false }
+        return isQuickPad && url == nil && currentFormat != .rtf && marfa.settings.destination != .off
     }
 
     /// The item's title: the pad's name if renamed, otherwise its first line without Markdown heading marks.
@@ -131,20 +140,26 @@ extension PadDocument {
     func marfaChanged(_ change: Change) {
         guard let link = marfaLink, let id = link.itemID else { return }
         switch change.origin {
-        case .answered(let answer) where answer.itemId == id:
+        case .answered(let answer):
+            guard let answered = answer.itemId, answered == id || link.earlier.contains(answered) else { break }
             switch answer.verdict {
-            case .refused(let refusal)?:
-                stopSending(link, after: answer)
-                error = refusal.code == "contract_mismatch" ? PadMarfaProblem.needsUpdate.message : PadMarfaProblem.refused.message
             case .conflicted(let copyID?, _, _)?:
                 // The server kept the other device's text and put this pad's in a copy, which the pad follows.
+                link.earlier.insert(id)
+                link.earlier.insert(answered)
+                link.earlier.remove(copyID)
                 link.itemID = copyID
                 link.typedOn = 0
                 link.awaitingCopy = true
-                error = Self.keptBoth
-            case .conflicted(nil, _, _)?, .dead?:
+                if keepsInMarfa { error = Self.keptBoth }
+            // A refusal for an item the pad left changes nothing: the pad sends its whole text to the copy it follows.
+            case .refused(let refusal)? where answered == id:
                 stopSending(link, after: answer)
-                error = PadMarfaProblem.refused.message
+                guard keepsInMarfa else { break }
+                error = refusal.code == "contract_mismatch" ? PadMarfaProblem.needsUpdate.message : PadMarfaProblem.refused.message
+            case .conflicted(nil, _, _)? where answered == id, .dead? where answered == id:
+                stopSending(link, after: answer)
+                if keepsInMarfa { error = PadMarfaProblem.refused.message }
             default:
                 break
             }
@@ -155,6 +170,12 @@ extension PadDocument {
         default:
             break
         }
+    }
+
+    /// The draft became a file: it keeps its text there and sends nothing more to Marfa.
+    func stopKeepingInMarfa() {
+        marfaPause.cancel()
+        marfaLink = nil
     }
 
     /// The library signed out: the pad stays as a local draft.
@@ -188,7 +209,7 @@ extension PadDocument {
         link.refused = true
         link.sent = nil
         if answer.kind == .createItem { link.itemID = nil }
-        if link === marfaLink { savedText = "" }
+        if link === marfaLink, keepsInMarfa { savedText = "" }
     }
 
     private func enqueueMarfa(_ step: @escaping @MainActor @Sendable (PadDocument) async -> Bool) -> Task<Bool, Never> {
@@ -206,9 +227,12 @@ extension PadDocument {
                       through marfa: PadMarfaLibrary) async -> Bool {
         guard !link.refused, !link.deletedElsewhere, let copy = await marfa.workingCopy() else { return false }
         let fields = await marfa.fields(for: link.type)
+        // While the copy opened, the pad may have become a file, cleared or signed out.
+        guard link === marfaLink, keepsInMarfa else { return false }
         do {
             if let id = link.itemID {
-                guard try await update(id, to: snapshot, on: link, tier: tier, fields: fields, in: copy) else { return false }
+                guard try await update(id, to: snapshot, on: link, tier: tier, fields: fields, in: copy, through: marfa)
+                else { return false }
             } else {
                 var properties = marfa.settings.properties
                 properties[fields.body] = .string(snapshot.body)
@@ -225,25 +249,27 @@ extension PadDocument {
             if link === marfaLink, keepsInMarfa { savedText = snapshot.body }
             return true
         } catch {
-            reportMarfa(error, hydrated: marfa.hasHydrated)
+            if link === marfaLink, keepsInMarfa { reportMarfa(error, hydrated: marfa.hasHydrated) }
             return false
         }
     }
 
     /// Sends what changed since the last send. False when the item is gone or the copy hasn't read it yet.
     private func update(_ id: String, to snapshot: PadMarfaText, on link: PadMarfaLink, tier: Tier?,
-                        fields: (title: String, body: String), in copy: WorkingCopy) async throws -> Bool {
+                        fields: (title: String, body: String), in copy: WorkingCopy,
+                        through marfa: PadMarfaLibrary) async throws -> Bool {
         let held: Int64?
         do {
-            if let row = try await copy.items.get(id) {
-                adopt(row, into: link)
-                held = row.version
-            } else {
-                guard !link.awaitingCopy else { return false }
-                markDeletedElsewhere(link)
+            let row = try await marfa.item(id, in: copy)
+            guard isCurrent(link, on: id) else { return false }
+            guard let row else {
+                if !link.awaitingCopy { markDeletedElsewhere(link) }
                 return false
             }
+            adopt(row, into: link)
+            held = row.version
         } catch MarfaError.hydrationIncomplete {
+            guard isCurrent(link, on: id) else { return false }
             held = nil
         }
         var edit = Edit(baseVersion: link.typedOn)
@@ -271,12 +297,23 @@ extension PadDocument {
         return true
     }
 
+    /// Whether `link` is still the pad's and still on `id`. An answer during a read can move the pad to a copy a
+    /// conflict made, and the pad can become a file, clear or sign out.
+    private func isCurrent(_ link: PadMarfaLink, on id: String) -> Bool {
+        link === marfaLink && keepsInMarfa && link.itemID == id
+    }
+
     /// While the item holds the text PadPad last sent, nobody else changed it, so the pad's text is on the held
-    /// version. A copy made by a conflict holds the text PadPad sent, on whatever version the server gave it.
+    /// version. A copy made by a conflict holds the text the server put in it, on whatever version it gave it, and
+    /// the pad sends what it has beyond that.
     private func adopt(_ row: Item, into link: PadMarfaLink) {
+        guard row.id == link.itemID else { return }
         if link.awaitingCopy {
             link.awaitingCopy = false
             link.typedOn = row.version
+            let body = row.body ?? ""
+            link.sent = PadMarfaText(title: row.title ?? "", body: body)
+            if link === marfaLink, keepsInMarfa { savedText = body }
         } else if let sent = link.sent, row.body == sent.body {
             link.typedOn = row.version
         }
@@ -287,24 +324,30 @@ extension PadDocument {
         guard let id = link.itemID, !link.deletedElsewhere, let copy = await marfa.workingCopy() else { return true }
         let row: Item?
         do {
-            row = try await copy.items.get(id)
+            row = try await marfa.item(id, in: copy)
         } catch {
             return true
         }
+        guard isCurrent(link, on: id) else { return true }
         guard let row else {
             if !link.awaitingCopy { markDeletedElsewhere(link) }
             return true
         }
         let wasAwaiting = link.awaitingCopy
         adopt(row, into: link)
-        guard !wasAwaiting, let sent = link.sent, let body = row.body, body != sent.body else { return true }
+        if wasAwaiting {
+            // Text typed before the copy read Marfa's copy goes now.
+            if isDirty { scheduleMarfaSend() }
+            return true
+        }
+        guard let sent = link.sent, let body = row.body, body != sent.body else { return true }
         // Another device changed the text. A pad with unsent text sends it as read on the version it showed.
-        guard link === marfaLink, text == sent.body, !isBusy else { return true }
+        guard text == sent.body, !isBusy else { return true }
         if isVisible {
             operation = .transition
             let captured = await captureLatestEditor()
             operation = nil
-            guard captured, link === marfaLink, text == sent.body else { return true }
+            guard captured, isCurrent(link, on: id), text == sent.body else { return true }
         }
         text = body
         savedText = body
@@ -317,7 +360,7 @@ extension PadDocument {
 
     private func markDeletedElsewhere(_ link: PadMarfaLink) {
         link.deletedElsewhere = true
-        guard link === marfaLink else { return }
+        guard link === marfaLink, keepsInMarfa else { return }
         // The text is no longer in Marfa, so it is unsaved until Save sends it as a new item.
         savedText = ""
         error = Self.deletedElsewhere

@@ -221,7 +221,10 @@ extension PadDocument {
     }
 
     /// A file window has a path to copy. A draft with text saves first, as Save does.
-    var canCopyPath: Bool { url != nil || isDirty }
+    var canCopyPath: Bool { url != nil || hasDraftToSave }
+
+    /// A draft that can become a file: it has unsaved text, or its text is kept in Marfa.
+    private var hasDraftToSave: Bool { isDirty || (keepsInMarfa && marfaLink != nil) }
 
     func copyFilePath() {
         if let url {
@@ -230,9 +233,9 @@ extension PadDocument {
             announceFile("Path copied")
             return
         }
-        guard isDirty else { return }
+        guard hasDraftToSave else { return }
         if synchronizeEditorThen({ self.copyFilePath() }) { return }
-        guard !isBusy, isDirty else { return }
+        guard !isBusy, hasDraftToSave else { return }
         saveCurrent(copyingPath: true)
     }
 
@@ -272,6 +275,7 @@ extension PadDocument {
                     destination = try saveGeneratedFile(bytes)
                 }
                 url = destination
+                stopKeepingInMarfa()
                 pendingName = nil
                 baseline = bytes
                 savedText = text
@@ -299,7 +303,7 @@ extension PadDocument {
         defer { operation = nil }
         guard await captureLatestEditor() else { return }
         // A draft with nothing in it never becomes a file.
-        guard url != nil || isDirty else { return }
+        guard url != nil || hasDraftToSave else { return }
         let previousFormat = currentFormat
         let saveFormat = targetFormat ?? currentFormat
         let id = documentID
@@ -362,6 +366,7 @@ extension PadDocument {
             documentScope?.stopAccessingSecurityScopedResource()
             documentScope = accessing ? destination : nil
             url = destination
+            stopKeepingInMarfa()
             pendingName = nil
             baseline = bytes
             // A converted copy replaces the text; otherwise a late edit stays unsaved.

@@ -24,16 +24,23 @@ final class PadWorkspace {
 
     init(settings: AppSettings, defaults: UserDefaults = .standard, presentsWindows: Bool = true,
          defaultFolder: URL? = nil, noticeDuration: Duration = .seconds(2),
-         presentAlert: PadAlert.Presenter? = nil, marfa: PadMarfaLibrary? = nil) {
+         presentAlert: PadAlert.Presenter? = nil, marfa: PadMarfaLibrary? = nil,
+         copyPath: (@MainActor (String) -> Void)? = nil,
+         selectSaveFile: (@MainActor (URL, String) async -> URL?)? = nil) {
         self.settings = settings
         self.defaults = defaults
         self.presentsWindows = presentsWindows
         self.presentAlert = presentAlert
         folderAccess = PadFolderAccess(defaults: defaults)
         recentPads = PadRecentPads(defaults: defaults)
-        let pad = PadDocument(defaults: defaults, defaultFolder: defaultFolder,
-                              presentsWindow: presentsWindows, noticeDuration: noticeDuration,
-                              presentAlert: presentAlert)
+        let pad = if let copyPath {
+            PadDocument(defaults: defaults, defaultFolder: defaultFolder, presentsWindow: presentsWindows,
+                        noticeDuration: noticeDuration, copyPath: copyPath, selectSaveFile: selectSaveFile,
+                        presentAlert: presentAlert)
+        } else {
+            PadDocument(defaults: defaults, defaultFolder: defaultFolder, presentsWindow: presentsWindows,
+                        noticeDuration: noticeDuration, selectSaveFile: selectSaveFile, presentAlert: presentAlert)
+        }
         quickPad = pad
         focusedDocument = pad
         let marfa = marfa ?? PadMarfaLibrary(settings: PadMarfaSettings(defaults: defaults))
@@ -43,8 +50,9 @@ final class PadWorkspace {
         pad.marfa = marfa
         marfa.onChange = { [weak pad] in pad?.marfaChanged($0) }
         marfa.onProblem = { [weak pad] problem in
-            pad?.notice = nil
-            pad?.error = problem.message
+            guard let pad, pad.choosesMarfa else { return }
+            pad.notice = nil
+            pad.error = problem.message
         }
         marfa.onOpen = { [weak pad] in pad?.scheduleMarfaSend() }
         marfa.onHydrate = { [weak pad] in

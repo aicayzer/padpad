@@ -26,8 +26,13 @@ final class PadMarfaSettings {
     nonisolated static let defaultTag = "pad"
 
     var destination: PadMarfaDestination {
-        didSet { defaults.set(destination.rawValue, forKey: Keys.destination) }
+        didSet {
+            defaults.set(destination.rawValue, forKey: Keys.destination)
+            if destination != oldValue { onDestinationChange?(oldValue) }
+        }
     }
+    /// Called with the previous destination each time the destination changes.
+    @ObservationIgnored var onDestinationChange: (@MainActor (_ previous: PadMarfaDestination) -> Void)?
     /// The server's address as the person typed it.
     var server: String {
         didSet { defaults.set(server, forKey: Keys.server) }

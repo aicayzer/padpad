@@ -10,8 +10,11 @@ enum PadMarfaProblem: Equatable {
     case serverTooOld
     /// The sign-in ended or the server refused it. Writes wait in the queue until the person signs in again.
     case signedOut
-    /// The copy on this Mac can't be opened. Setting it aside keeps every write.
+    /// The copy on this Mac can't be opened, even after setting it aside.
     case storeDamaged
+    /// The copy on this Mac was damaged, so PadPad set it aside and made a new one. `keptEverything` is false when
+    /// some unsent writes couldn't be read; they stay in the copy set aside.
+    case copySetAside(keptEverything: Bool)
     /// The sign-in can't write the pads' type, or the server doesn't know it.
     case typeNotAllowed
     /// The server refused a pad's last change. The pad keeps its text.
@@ -42,6 +45,9 @@ enum PadMarfaProblem: Equatable {
         case .serverTooOld: PadMessage(text: "This Marfa needs an update to work with PadPad.", hint: "Your pads are kept on this Mac.")
         case .signedOut: PadMessage(text: "PadPad is signed out of Marfa.", hint: "Sign in again to send your pads.")
         case .storeDamaged: PadMessage(text: "PadPad can’t open its copy of Marfa.", hint: "Your pads are kept on this Mac.")
+        case .copySetAside(true): PadMessage(text: "PadPad replaced a damaged copy of Marfa.", hint: "Your unsent changes were kept.")
+        case .copySetAside(false): PadMessage(text: "PadPad replaced a damaged copy of Marfa.",
+                                              hint: "Some unsent changes couldn’t be read. The damaged copy is still on this Mac.")
         case .typeNotAllowed: PadMessage(text: "PadPad can’t keep pads as this type.", hint: "Choose another type in Settings.")
         case .refused: PadMessage(text: "Marfa didn’t accept this pad’s last change.", hint: "Your text is still here.")
         case .unavailable: PadMessage(text: "PadPad can’t reach Marfa right now.", hint: "Your pads are kept on this Mac.")
@@ -61,6 +67,8 @@ final class PadMarfaLibrary {
     typealias Hydrator = @Sendable (_ copy: WorkingCopy, _ types: [String]) async throws -> Void
     /// Sends what the copy's queue holds.
     typealias Drainer = @Sendable (_ copy: WorkingCopy) async -> Void
+    /// Reads one item from the copy.
+    typealias Reader = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> Item?
 
     /// What a closed store holds that the server hasn't taken, and the removal that loses exactly that.
     struct Unsent: Sendable {
@@ -73,7 +81,8 @@ final class PadMarfaLibrary {
     /// The store's unsent writes, its removal and setting it aside, which tests can follow.
     struct StoreFiles: Sendable {
         var unsent: @Sendable (URL) async throws -> Unsent
-        var setAside: @Sendable (URL) async throws -> Void
+        /// Sets a damaged store aside and makes a new one with the writes it could read. True when it read them all.
+        var setAside: @Sendable (URL) async throws -> Bool
 
         static let system = StoreFiles(
             unsent: { store in
@@ -85,14 +94,16 @@ final class PadMarfaLibrary {
                                   try await WorkingCopy.remove(store: store, confirming: unsent)
                               })
             },
-            setAside: { _ = try await WorkingCopy.setAsideDamaged(store: $0) })
+            setAside: { store in
+                let setAside = try await WorkingCopy.setAsideDamaged(store: store)
+                return setAside.whole && setAside.unread == 0
+            })
     }
 
     let settings: PadMarfaSettings
     let signIns: any PadSignIns
     let store: URL
     private(set) var copy: WorkingCopy?
-    private(set) var connection: CopyConnection?
     private(set) var problem: PadMarfaProblem? {
         didSet { if let problem, problem != oldValue { onProblem?(problem) } }
     }
@@ -115,8 +126,15 @@ final class PadMarfaLibrary {
     @ObservationIgnored private let opener: Opener
     @ObservationIgnored private let hydrator: Hydrator
     @ObservationIgnored private let drainer: Drainer
+    @ObservationIgnored private let reader: Reader
     @ObservationIgnored private let files: StoreFiles
     @ObservationIgnored private var opening: Task<WorkingCopy?, Never>?
+    /// Sends the writes a store kept while the destination is Off, then closes it.
+    @ObservationIgnored private var draining: Task<Void, Never>?
+    /// Follows a change of destination, after the change before it.
+    @ObservationIgnored private(set) var switching: Task<Void, Never>?
+    /// A store just set aside holds no copy, so it sends what it carried only once hydrated.
+    @ObservationIgnored private var drainsAfterHydrating = false
     @ObservationIgnored private var following: [Task<Void, Never>] = []
     @ObservationIgnored private var hydrating: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -133,7 +151,8 @@ final class PadMarfaLibrary {
              return try await WorkingCopy.open(store: store, server: server, ifRefused: .replace)
          },
          hydrator: @escaping Hydrator = { _ = try await $0.hydrate(types: $1, tier: .all) },
-         drainer: @escaping Drainer = { _ = try? await $0.queue.drain() }) {
+         drainer: @escaping Drainer = { _ = try? await $0.queue.drain() },
+         reader: @escaping Reader = { try await $0.items.get($1) }) {
         self.settings = settings
         self.signIns = signIns
         self.store = store
@@ -141,15 +160,15 @@ final class PadMarfaLibrary {
         self.opener = opener
         self.hydrator = hydrator
         self.drainer = drainer
+        self.reader = reader
+        settings.onDestinationChange = { [weak self] previous in self?.destinationChanged(from: previous) }
     }
 
-    /// Whether the quick pad keeps its pads in Marfa now.
-    var keepsPads: Bool { settings.destination != .off && isSignedIn }
-
-    /// Opens the copy if a sign-in is kept for the server in Settings. Reads the keychain, so the app calls it once at
-    /// launch, and again after a sign-in.
+    /// Opens and follows the copy if a sign-in is kept for the server in Settings and a destination is chosen. While
+    /// the destination is Off, it opens a store only to send the writes it kept, then closes it. Reads the keychain,
+    /// so the app calls it once at launch, and again after a sign-in.
     func start() {
-        guard copy == nil, opening == nil, let address = settings.serverURL else { return }
+        guard copy == nil, opening == nil, draining == nil, let address = settings.serverURL else { return }
         let server: Server?
         do {
             server = try signIns.server(at: address)
@@ -164,17 +183,33 @@ final class PadMarfaLibrary {
         }
         isSignedIn = true
         generation += 1
-        let generation = generation
+        if settings.destination == .off {
+            drainKeptWrites(with: server, generation: generation)
+        } else {
+            open(with: server, generation: generation)
+        }
+    }
+
+    private func open(with server: Server, generation: Int) {
         let store = store
         let opener = opener
+        let files = files
         opening = Task { [weak self] in
             do {
-                let copy = try await opener(store, server)
+                var setAside: Bool?
+                let copy: WorkingCopy
+                do {
+                    copy = try await opener(store, server)
+                } catch MarfaError.storeDamaged {
+                    guard self?.generation == generation else { return nil }
+                    setAside = try await files.setAside(store)
+                    copy = try await opener(store, server)
+                }
                 guard let self, self.generation == generation else {
                     await copy.close()
                     return nil
                 }
-                self.didOpen(copy)
+                self.didOpen(copy, keptEverything: setAside)
                 return copy
             } catch {
                 guard let self, self.generation == generation else { return nil }
@@ -182,6 +217,33 @@ final class PadMarfaLibrary {
                 self.problem = PadMarfaProblem(error) ?? .unavailable
                 return nil
             }
+        }
+    }
+
+    /// Opens the store only when it holds writes the server hasn't taken, sends them, and closes it: no hydration
+    /// and no following.
+    private func drainKeptWrites(with server: Server, generation: Int) {
+        guard !drainsAfterHydrating else { return }
+        let store = store
+        let opener = opener
+        let drainer = drainer
+        let files = files
+        draining = Task { [weak self] in
+            defer { if self?.generation == generation { self?.draining = nil } }
+            guard let unsent = try? await files.unsent(store), unsent.writes > 0, self?.generation == generation,
+                  let copy = try? await opener(store, server) else { return }
+            if self?.generation == generation { await drainer(copy) }
+            await copy.close()
+        }
+    }
+
+    /// Turning Marfa on starts the library; turning it off stops following and sends only what the store kept.
+    private func destinationChanged(from previous: PadMarfaDestination) {
+        guard (previous == .off) != (settings.destination == .off) else { return }
+        let earlier = switching
+        switching = Task { [weak self] in
+            await earlier?.value
+            await self?.restart()
         }
     }
 
@@ -231,7 +293,8 @@ final class PadMarfaLibrary {
         return await opening?.value
     }
 
-    private func didOpen(_ copy: WorkingCopy) {
+    /// `keptEverything` is set when the copy opened on a store made by setting a damaged one aside.
+    private func didOpen(_ copy: WorkingCopy, keptEverything: Bool?) {
         self.copy = copy
         let changes = copy.changes()
         let updates = copy.updates()
@@ -249,6 +312,10 @@ final class PadMarfaLibrary {
                 }
             },
         ]
+        if let keptEverything {
+            drainsAfterHydrating = true
+            problem = .copySetAside(keptEverything: keptEverything)
+        }
         hydrate()
         drainSoon()
         onOpen?()
@@ -269,7 +336,6 @@ final class PadMarfaLibrary {
     }
 
     private func handle(_ update: CopyUpdate) {
-        connection = update.connection
         switch update.connection {
         case .needsHydration: hydrate()
         case .keyRefused: problem = .signedOut
@@ -300,6 +366,10 @@ final class PadMarfaLibrary {
             do {
                 try await hydrator(copy, types)
                 self?.hasHydrated = true
+                if self?.drainsAfterHydrating == true {
+                    self?.drainsAfterHydrating = false
+                    self?.drainSoon()
+                }
                 self?.onHydrate?()
             } catch {
                 if let found = PadMarfaProblem(error) { self?.problem = found }
@@ -311,9 +381,14 @@ final class PadMarfaLibrary {
     /// Asks the copy to send what its queue holds, without waiting. The copy drains again by itself when the server
     /// answers after it couldn't.
     func drainSoon() {
-        guard let copy else { return }
+        guard let copy, !drainsAfterHydrating else { return }
         let drainer = drainer
         Task.detached { await drainer(copy) }
+    }
+
+    /// The item as the copy holds it.
+    func item(_ id: String, in copy: WorkingCopy) async throws -> Item? {
+        try await reader(copy, id)
     }
 
     /// The fields a type keeps its title and text in, from the catalog, else Marfa's usual names.
@@ -386,19 +461,6 @@ final class PadMarfaLibrary {
         return .signedOut
     }
 
-    /// Sets a copy that can't be opened aside, keeping every write it holds, and opens a new one.
-    func setAsideDamagedCopy() async {
-        await closeCopy()
-        do {
-            try await files.setAside(store)
-        } catch {
-            problem = PadMarfaProblem(error) ?? .unavailable
-            return
-        }
-        problem = nil
-        start()
-    }
-
     /// Signs out for Reset App, then restores every Marfa setting.
     func reset(confirming confirm: @MainActor (_ pads: Int) async -> Bool) async -> SignOutResult {
         let result = await signOut(confirming: confirm)
@@ -410,12 +472,13 @@ final class PadMarfaLibrary {
         generation += 1
         let copy = await opening?.value ?? copy
         opening = nil
+        await draining?.value
+        draining = nil
         for task in following { task.cancel() }
         following = []
         hydrating?.cancel()
         hydrating = nil
         self.copy = nil
-        connection = nil
         hasHydrated = false
         await copy?.close()
     }

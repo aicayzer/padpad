@@ -273,6 +273,20 @@ import Testing
         #expect(updates.map(\.baseVersion) == [0, 0, 3, 4])
     }
 
+    @Test func theCopyForgetsWritesOnceThePadHandledTheirAnswers() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("one")
+        pad.text = "two"
+        fixture.pause.fire()
+        await fixture.idle()
+        let update = try #require(fixture.updates(on: id).last)
+        try await fixture.drain()
+        try await fixture.heard(update.id)
+        try await waitUntil("the copy to forget every answered write") { try await fixture.queued().isEmpty }
+    }
+
     @Test func aRenameTitlesTheItemAndHeadingMarksAreDropped() async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }
@@ -1171,6 +1185,31 @@ final class ScriptedReads {
     }
 }
 
+/// How the fixture's library drains the copy.
+enum FixtureDrain {
+    /// Records the drain and sends nothing; a test drains the fake itself.
+    case logged
+    /// Records the drain and drains the copy it was given.
+    case real
+    /// Records the drain, and the first one waits until it is canceled.
+    case blocksFirst
+}
+
+/// Holds answers on their way to the pad, as if the copy's changes told them late.
+@MainActor
+final class AnswerGate {
+    var holding = false
+    private(set) var held: [PadMarfaAnswer] = []
+
+    func hold(_ answers: [PadMarfaAnswer]) { held += answers }
+
+    func release() -> [PadMarfaAnswer] {
+        holding = false
+        defer { held = [] }
+        return held
+    }
+}
+
 /// A workspace whose quick pad keeps its drafts in a fake working copy. Nothing reaches a server or the keychain.
 @MainActor
 struct MarfaFixture {
@@ -1192,6 +1231,7 @@ struct MarfaFixture {
     let store: ScriptedStore
     let reads = ScriptedReads()
     let answers = AnswerLog()
+    let gate = AnswerGate()
     let pause = ManualPause()
     let alerts = AlertRecorder()
     let defaults: UserDefaults
@@ -1200,11 +1240,16 @@ struct MarfaFixture {
 
     var pad: PadDocument { workspace.quickPad }
 
-    /// `unsent` is what the store holds before the library starts, and `openFailures` what the first opens throw.
+    /// `unsent` is what the store holds before the library starts, `openFailures` what the first opens throw and
+    /// `hydrateFailures` what the first hydrations throw. Each hydration says it filled the copy from `instance`, and
+    /// `recordedInstance` is the one PadPad recorded before. `before` runs on the fake before the library starts.
     /// Unless `hydrates` is false, it waits for the copy to hydrate when Marfa is on.
     init(destination: PadMarfaDestination, type: String = PadMarfaSettings.defaultType, signedIn: Bool = true,
          failLookup: Bool = false, unsent: (pads: Int, writes: Int) = (0, 0), openFailures: [any Error] = [],
-         setAsideKeepsEverything: Bool = true, hydrates: Bool = true) async throws {
+         setAside: PadMarfaLibrary.SetAsideOutcome = .init(keptEverything: true, held: 0, recordUnread: 0),
+         hydrateFailures: [any Error] = [], instance: String? = "instance-1", recordedInstance: String? = nil,
+         instanceChanged: Bool = false, drain: FixtureDrain = .logged, before: (@MainActor (FakeCopy) async throws -> Void)? = nil,
+         hydrates: Bool = true) async throws {
         suite = "pad-marfa-tests-\(UUID().uuidString)"
         defaults = try #require(UserDefaults(suiteName: suite))
         defaults.setLifecyclePreferences(saveAutomatically: false)
@@ -1216,6 +1261,8 @@ struct MarfaFixture {
         settings.server = "https://marfa.example.com"
         settings.destination = destination
         settings.setType(type)
+        settings.lastInstance = recordedInstance
+        settings.instanceChanged = instanceChanged
         signIns = ScriptedSignIns(server: signedIn ? try Server(url: URL(string: settings.server)!, key: "test-key") : nil)
         signIns.failLookup = failLookup
         let log = log
@@ -1223,6 +1270,8 @@ struct MarfaFixture {
         store.unsent = unsent
         store.keepsEverything = setAsideKeepsEverything
         let failures = Mutex(openFailures)
+        let hydrationFailures = Mutex(hydrateFailures)
+        let blocked = Mutex(drain == .blocksFirst)
         let reads = reads
         library = PadMarfaLibrary(settings: settings, signIns: signIns, store: root.appending(path: "copy.sqlite"),
                                   files: store.files,
@@ -1234,19 +1283,52 @@ struct MarfaFixture {
                                       log.record("open")
                                       return fake.copy
                                   },
-                                  hydrator: { _, _ in log.record("hydrate") },
-                                  drainer: { _ in log.record("drain") },
-                                  reader: { copy, id in try await reads.read(id, in: copy) })
+                                  hydrator: { _, _ in
+                                      if let failure = hydrationFailures.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
+                                          log.record("hydrate failed")
+                                          throw failure
+                                      }
+                                      log.record("hydrate")
+                                      return instance
+                                  },
+                                  drainer: { copy in
+                                      log.record("drain")
+                                      switch drain {
+                                      case .logged:
+                                          return nil
+                                      case .real:
+                                          return try? await copy.queue.drain()
+                                      case .blocksFirst:
+                                          guard blocked.withLock({ first in defer { first = false }; return first }) else { return nil }
+                                          let (waiting, held) = AsyncStream<Void>.makeStream()
+                                          for await _ in waiting {}
+                                          held.finish()
+                                          log.record("drain canceled")
+                                          return nil
+                                      }
+                                  },
+                                  releaser: { _, reason in
+                                      log.record("release")
+                                      #expect(reason == .instanceChanged)
+                                      return UInt64(setAside.held)
+                                  },
+                                  reader: { copy, id in try await reads.read(id, in: copy) },
+                                  retryDelay: { _ in .zero })
         let saved = root.appending(path: "Saved", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: true)
         workspace = PadWorkspace(settings: AppSettings(defaults: defaults), defaults: defaults, presentsWindows: false,
                                  defaultFolder: root, presentAlert: alerts.present, marfa: library,
                                  copyPath: { _ in }, selectSaveFile: { _, name in saved.appending(path: name) })
         let answers = answers
-        let following = library.onChange
-        library.onChange = { change in
-            following?(change)
-            if case .answered(let answer) = change.origin { answers.record(answer) }
+        let gate = gate
+        let deliver = library.onAnswers
+        library.onAnswers = { heard in
+            guard !gate.holding else {
+                gate.hold(heard)
+                return []
+            }
+            answers.record(heard)
+            return deliver?(heard) ?? []
         }
         pad.marfaPause = pause
         library.start()
@@ -1281,20 +1363,52 @@ struct MarfaFixture {
         _ = try await fake.copy.queue.drain()
     }
 
+    /// Lets the pad hear the answers the gate held, and forgets those the pad handled.
+    func releaseAnswers() async throws {
+        let held = gate.release()
+        guard !held.isEmpty, let deliver = library.onAnswers else { return }
+        let forget = deliver(held)
+        if !forget.isEmpty { _ = try await fake.copy.queue.forgetAnswered(ids: forget) }
+    }
+
+    /// Waits until every step the pad queued for Marfa has finished, including steps those steps queued.
+    func idle() async {
+        while true {
+            let sending = pad.marfaSending
+            _ = await sending?.value
+            if pad.marfaSending == sending { return }
+        }
+    }
+
+    /// Waits until the pad heard the answer to `write`, then until what it did about it finished.
+    func heard(_ write: String) async throws {
+        try await waitUntil("the pad to hear the answer to \(write)") { answers.contains(write) }
+        await idle()
+    }
+
     /// Types `text`, lets the pause send it, and lets the server take it, so the item is at version 1.
     func createSent(_ text: String) async throws -> String {
         pad.text = text
         pause.fire()
         _ = await pad.marfaSending?.value
         try await drain()
+        let create = try #require(creates.last)
+        if !gate.holding { try await heard(create.id) }
         return try #require(pad.marfaLink?.itemID)
     }
 
     /// Changes the item as another device would: the server takes the change and the copy holds its answer.
     func editElsewhere(_ id: String, body: String) async throws {
         let held = try #require(try await fake.copy.items.get(id))
-        _ = try await fake.copy.items.update(id, Edit(properties: ["body": .string(body)], baseVersion: held.version))
+        let write = try await fake.copy.items.update(id, Edit(properties: ["body": .string(body)], baseVersion: held.version))
         try await drain()
+        guard !gate.holding, fake.writes.contains(where: { $0.id == write.id && $0.verdict != nil }) else { return }
+        try await heard(write.id)
+    }
+
+    /// The writes the copy's queue still holds.
+    func queued() async throws -> [QueuedWrite] {
+        try await fake.copy.queue.all()
     }
 
     func cleanUp() {
@@ -1306,9 +1420,9 @@ struct MarfaFixture {
 /// The answers the pad was told about, in order.
 @MainActor
 final class AnswerLog {
-    private(set) var all: [DrainVerdict] = []
+    private(set) var all: [PadMarfaAnswer] = []
 
-    func record(_ answer: DrainVerdict) { all.append(answer) }
+    func record(_ answers: [PadMarfaAnswer]) { all += answers }
     func contains(_ write: String) -> Bool { all.contains { $0.id == write } }
 }
 

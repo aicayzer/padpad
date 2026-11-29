@@ -49,6 +49,7 @@ final class PadWorkspace {
         pad.workspace = self
         pad.marfa = marfa
         marfa.onChange = { [weak pad] in pad?.marfaChanged($0) }
+        marfa.onAnswers = { [weak pad] in pad?.marfaAnswered($0) ?? [] }
         marfa.onProblem = { [weak pad] problem in
             guard let pad, pad.choosesMarfa else { return }
             pad.notice = nil

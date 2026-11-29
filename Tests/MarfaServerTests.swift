@@ -28,7 +28,7 @@ struct MarfaServerTests {
         settings.setTag("pad-test-\(run)")
         let signIns = ScriptedSignIns(server: good)
         let library = PadMarfaLibrary(settings: settings, signIns: signIns, store: root.appending(path: "copy.sqlite"),
-                                      drainer: { _ in })
+                                      drainer: { _ in nil })
         let workspace = PadWorkspace(settings: AppSettings(defaults: defaults), defaults: defaults,
                                      presentsWindows: false, defaultFolder: root, presentAlert: AlertRecorder().present,
                                      marfa: library)

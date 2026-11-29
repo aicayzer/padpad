@@ -53,6 +53,51 @@ enum PadMarfaProblem: Equatable {
         case .unavailable: PadMessage(text: "PadPad can’t reach Marfa right now.", hint: "Your pads are kept on this Mac.")
         }
     }
+
+    private static func setAsideHint(_ keptEverything: Bool, _ waiting: Int) -> String {
+        let changes = waiting == 1 ? "1 unsent change" : "\(waiting) unsent changes"
+        switch (keptEverything, waiting) {
+        case (true, 0): return "Your unsent changes were kept."
+        case (true, _): return "\(changes) can’t be sent from PadPad. \(waiting == 1 ? "It stays" : "They stay") on this Mac."
+        case (false, 0): return "Some unsent changes couldn’t be read. The damaged copy is still on this Mac."
+        case (false, _):
+            return "Some unsent changes couldn’t be read, and \(changes) can’t be sent from PadPad. "
+                + "The damaged copy is still on this Mac."
+        }
+    }
+}
+
+/// The server's answer to one of the copy's queued writes, heard from the copy's changes, a drain's report or the
+/// queue itself.
+struct PadMarfaAnswer: Equatable, Sendable {
+    let id: String
+    let kind: WriteKind
+    let itemID: String?
+    /// Nil while the server hasn't answered.
+    let verdict: Verdict?
+
+    init(id: String, kind: WriteKind, itemID: String?, verdict: Verdict?) {
+        self.id = id
+        self.kind = kind
+        self.itemID = itemID
+        self.verdict = verdict
+    }
+
+    init(_ answer: DrainVerdict) {
+        self.init(id: answer.id, kind: answer.kind, itemID: answer.itemId, verdict: answer.verdict)
+    }
+
+    init(_ write: QueuedWrite) {
+        self.init(id: write.id, kind: write.kind, itemID: write.itemId, verdict: write.verdict)
+    }
+
+    /// Whether the server settled the write. An unanswered write and a blocked one may still change the item.
+    var isSettled: Bool {
+        switch verdict {
+        case nil, .blocked?: false
+        default: true
+        }
+    }
 }
 
 /// PadPad's one working copy of a Marfa: opened with the sign-in's server, hydrated with the granted types in the
@@ -63,10 +108,12 @@ enum PadMarfaProblem: Equatable {
 final class PadMarfaLibrary {
     /// Opens the working copy. Tests hand back `WorkingCopy.fake`.
     typealias Opener = @Sendable (_ store: URL, _ server: Server) async throws -> WorkingCopy
-    /// Fills the copy with `types`, in both tiers.
-    typealias Hydrator = @Sendable (_ copy: WorkingCopy, _ types: [String]) async throws -> Void
-    /// Sends what the copy's queue holds.
-    typealias Drainer = @Sendable (_ copy: WorkingCopy) async -> Void
+    /// Fills the copy with `types`, in both tiers, and returns the instance it was filled from.
+    typealias Hydrator = @Sendable (_ copy: WorkingCopy, _ types: [String]) async throws -> String?
+    /// Sends what the copy's queue holds. Nil when the drain failed.
+    typealias Drainer = @Sendable (_ copy: WorkingCopy) async -> DrainReport?
+    /// Sends again the writes held for `reason`, and returns how many it released.
+    typealias Releaser = @Sendable (_ copy: WorkingCopy, _ reason: BlockedReason) async throws -> UInt64
     /// Reads one item from the copy.
     typealias Reader = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> Item?
 
@@ -114,6 +161,9 @@ final class PadMarfaLibrary {
 
     /// Called with every change the copy tells, after the library handled it.
     @ObservationIgnored var onChange: (@MainActor (Change) -> Void)?
+    /// Called with the server's answers to queued writes, from the copy's changes and from each drain's report, so
+    /// an answer heard twice reaches it twice. Returns the writes the copy can forget.
+    @ObservationIgnored var onAnswers: (@MainActor ([PadMarfaAnswer]) -> [String])?
     /// Called once each time a new problem appears.
     @ObservationIgnored var onProblem: (@MainActor (PadMarfaProblem) -> Void)?
     /// Called when the copy opens, so a pad can send what waited for it.
@@ -126,11 +176,16 @@ final class PadMarfaLibrary {
     @ObservationIgnored private let opener: Opener
     @ObservationIgnored private let hydrator: Hydrator
     @ObservationIgnored private let drainer: Drainer
+    @ObservationIgnored private let releaser: Releaser
     @ObservationIgnored private let reader: Reader
+    @ObservationIgnored private let retryDelay: @Sendable (_ failures: Int) -> Duration
     @ObservationIgnored private let files: StoreFiles
     @ObservationIgnored private var opening: Task<WorkingCopy?, Never>?
     /// Sends the writes a store kept while the destination is Off, then closes it.
     @ObservationIgnored private var draining: Task<Void, Never>?
+    /// Sends what the open copy's queue holds. One drain runs at a time; a request during it drains once more after.
+    @ObservationIgnored private var drainTask: Task<Void, Never>?
+    @ObservationIgnored private var drainsAgain = false
     /// Follows a change of destination, after the change before it.
     @ObservationIgnored private(set) var switching: Task<Void, Never>?
     /// A store just set aside holds no copy, so it sends what it carried only once hydrated.
@@ -150,9 +205,14 @@ final class PadMarfaLibrary {
              try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
              return try await WorkingCopy.open(store: store, server: server, ifRefused: .replace)
          },
-         hydrator: @escaping Hydrator = { _ = try await $0.hydrate(types: $1, tier: .all) },
-         drainer: @escaping Drainer = { _ = try? await $0.queue.drain() },
-         reader: @escaping Reader = { try await $0.items.get($1) }) {
+         hydrator: @escaping Hydrator = { copy, types in
+             _ = try await copy.hydrate(types: types, tier: .all)
+             return try? await copy.status().instanceId
+         },
+         drainer: @escaping Drainer = { try? await $0.queue.drain() },
+         releaser: @escaping Releaser = { try await $0.queue.release(reason: $1) },
+         reader: @escaping Reader = { try await $0.items.get($1) },
+         retryDelay: @escaping @Sendable (_ failures: Int) -> Duration = { .seconds(min(300, 5 << min($0, 6))) }) {
         self.settings = settings
         self.signIns = signIns
         self.store = store
@@ -160,7 +220,9 @@ final class PadMarfaLibrary {
         self.opener = opener
         self.hydrator = hydrator
         self.drainer = drainer
+        self.releaser = releaser
         self.reader = reader
+        self.retryDelay = retryDelay
         settings.onDestinationChange = { [weak self] previous in self?.destinationChanged(from: previous) }
     }
 
@@ -221,7 +283,8 @@ final class PadMarfaLibrary {
     }
 
     /// Opens the store only when it holds writes the server hasn't taken, sends them, and closes it: no hydration
-    /// and no following.
+    /// and no following. A closed copy tells no changes, so the drain's report carries the answers, and the copy forgets
+    /// those the pad has handled before it closes. Closing the library cancels the drain; what it didn't send stays.
     private func drainKeptWrites(with server: Server, generation: Int) {
         guard !drainsAfterHydrating else { return }
         let store = store
@@ -232,7 +295,10 @@ final class PadMarfaLibrary {
             defer { if self?.generation == generation { self?.draining = nil } }
             guard let unsent = try? await files.unsent(store), unsent.writes > 0, self?.generation == generation,
                   let copy = try? await opener(store, server) else { return }
-            if self?.generation == generation { await drainer(copy) }
+            if self?.generation == generation, let report = await drainer(copy), !Task.isCancelled,
+               let forget = self?.answered(report.verdicts), !forget.isEmpty {
+                _ = try? await copy.queue.forgetAnswered(ids: forget)
+            }
             await copy.close()
         }
     }
@@ -302,7 +368,7 @@ final class PadMarfaLibrary {
             Task { [weak self] in
                 for await change in changes {
                     guard let self else { return }
-                    self.handle(change)
+                    self.handle(change, from: copy)
                 }
             },
             Task { [weak self] in
@@ -321,8 +387,10 @@ final class PadMarfaLibrary {
         onOpen?()
     }
 
-    private func handle(_ change: Change) {
+    private func handle(_ change: Change, from copy: WorkingCopy) {
         switch change.origin {
+        case .answered(let answer):
+            forget(answered([PadMarfaAnswer(answer)]), in: copy)
         case .stopped(let error), .queueNotDrained(let error):
             if let found = PadMarfaProblem(error) { problem = found }
         case .serverReachable, .queueDrained:
@@ -382,8 +450,37 @@ final class PadMarfaLibrary {
     /// answers after it couldn't.
     func drainSoon() {
         guard let copy, !drainsAfterHydrating else { return }
+        guard drainTask == nil else {
+            drainsAgain = true
+            return
+        }
         let drainer = drainer
-        Task.detached { await drainer(copy) }
+        let generation = generation
+        drainTask = Task { [weak self] in
+            repeat {
+                self?.drainsAgain = false
+                let report = await drainer(copy)
+                guard let self, self.generation == generation, !Task.isCancelled else { return }
+                if let report { self.forget(self.answered(report.verdicts), in: copy) }
+            } while self?.drainsAgain == true
+            self?.drainTask = nil
+        }
+    }
+
+    /// Hands answers to the pad and returns the writes the copy can forget.
+    private func answered(_ verdicts: [DrainVerdict]) -> [String] {
+        answered(verdicts.map(PadMarfaAnswer.init))
+    }
+
+    private func answered(_ answers: [PadMarfaAnswer]) -> [String] {
+        guard !answers.isEmpty else { return [] }
+        return onAnswers?(answers) ?? []
+    }
+
+    /// Clears answered writes the pad has handled, so the store doesn't grow with every edit.
+    func forget(_ ids: [String], in copy: WorkingCopy) {
+        guard !ids.isEmpty else { return }
+        Task { _ = try? await copy.queue.forgetAnswered(ids: ids) }
     }
 
     /// The item as the copy holds it.
@@ -474,6 +571,10 @@ final class PadMarfaLibrary {
         opening = nil
         await draining?.value
         draining = nil
+        drainTask?.cancel()
+        await drainTask?.value
+        drainTask = nil
+        drainsAgain = false
         for task in following { task.cancel() }
         following = []
         hydrating?.cancel()

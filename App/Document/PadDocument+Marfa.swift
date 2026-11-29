@@ -58,6 +58,9 @@ final class PadMarfaLink {
     /// Items the pad left for a copy a conflict made. Writes queued for them are still answered, and a later
     /// conflict on one moves the pad to the newer copy.
     var earlier: Set<String> = []
+    /// The writes whose answers the pad acted on. An answer can be heard from the copy's changes, a drain's report
+    /// and the queue, and is acted on once.
+    var handled: Set<String> = []
     /// The type the item was created with. Changing the setting affects new pads only.
     let type: String
 
@@ -136,33 +139,10 @@ extension PadDocument {
         return enqueueMarfa { document in await document.reconcile(link, through: marfa) }
     }
 
-    /// Follows a change the library tells.
+    /// Follows a change the library tells. The library hands answers to `marfaAnswered(_:)`.
     func marfaChanged(_ change: Change) {
-        guard let link = marfaLink, let id = link.itemID else { return }
+        guard let id = marfaLink?.itemID else { return }
         switch change.origin {
-        case .answered(let answer):
-            guard let answered = answer.itemId, answered == id || link.earlier.contains(answered) else { break }
-            switch answer.verdict {
-            case .conflicted(let copyID?, _, _)?:
-                // The server kept the other device's text and put this pad's in a copy, which the pad follows.
-                link.earlier.insert(id)
-                link.earlier.insert(answered)
-                link.earlier.remove(copyID)
-                link.itemID = copyID
-                link.typedOn = 0
-                link.awaitingCopy = true
-                if keepsInMarfa { error = Self.keptBoth }
-            // A refusal for an item the pad left changes nothing: the pad sends its whole text to the copy it follows.
-            case .refused(let refusal)? where answered == id:
-                stopSending(link, after: answer)
-                guard keepsInMarfa else { break }
-                error = refusal.code == "contract_mismatch" ? PadMarfaProblem.needsUpdate.message : PadMarfaProblem.refused.message
-            case .conflicted(nil, _, _)? where answered == id, .dead? where answered == id:
-                stopSending(link, after: answer)
-                if keepsInMarfa { error = PadMarfaProblem.refused.message }
-            default:
-                break
-            }
         case .server where change.itemId == id:
             reconcileWithMarfa()
         case .refreshed(.hydrated), .refreshed(.caughtUp), .refreshed(.unfinished):
@@ -170,6 +150,76 @@ extension PadDocument {
         default:
             break
         }
+    }
+
+    /// Acts on answers the library heard, then reads the item again, since the pad may now follow a copy a conflict
+    /// made, or may have nothing left unanswered. Returns the writes the copy can forget.
+    func marfaAnswered(_ answers: [PadMarfaAnswer]) -> [String] {
+        let settled = settleMarfaAnswers(answers)
+        if settled.acted { reconcileWithMarfa() }
+        return settled.forget
+    }
+
+    /// The one place the pad acts on the server's answers, wherever they were heard. Each answer is acted on once:
+    /// a conflict that kept the pad's text in a copy moves the pad there, and a refusal, a conflict with no copy, or a
+    /// dead write on the pad's item stops sending and keeps the text.
+    ///
+    /// Returns whether it acted on any answer to the pad's writes, and the writes the copy can forget: every settled
+    /// answer, except while the pad's first text is being created, when an answer may be for an item the pad doesn't
+    /// know yet.
+    private func settleMarfaAnswers(_ answers: [PadMarfaAnswer]) -> (acted: Bool, forget: [String]) {
+        var acted = false
+        var forget: [String] = []
+        for answer in answers where answer.isSettled {
+            guard let link = marfaLink else {
+                forget.append(answer.id)
+                continue
+            }
+            guard let id = link.itemID else { continue }
+            if let item = answer.itemID, item == id || link.earlier.contains(item) {
+                if link.handled.insert(answer.id).inserted {
+                    act(on: answer, about: item, for: link, on: id)
+                    acted = true
+                }
+            }
+            forget.append(answer.id)
+        }
+        return (acted, forget)
+    }
+
+    private func act(on answer: PadMarfaAnswer, about item: String, for link: PadMarfaLink, on id: String) {
+        switch answer.verdict {
+        case .conflicted(let copyID?, _, _)?:
+            // The server kept the other device's text and put this pad's in a copy, which the pad follows.
+            link.earlier.insert(id)
+            link.earlier.insert(item)
+            link.earlier.remove(copyID)
+            link.itemID = copyID
+            link.typedOn = 0
+            link.awaitingCopy = true
+            if keepsInMarfa { error = Self.keptBoth }
+        // A refusal for an item the pad left changes nothing: the pad sends its whole text to the copy it follows.
+        case .refused(let refusal)? where item == id:
+            stopSending(link, after: answer.kind)
+            guard keepsInMarfa else { break }
+            error = refusal.code == "contract_mismatch" ? PadMarfaProblem.needsUpdate.message : PadMarfaProblem.refused.message
+        case .conflicted(nil, _, _)? where item == id, .dead? where item == id:
+            stopSending(link, after: answer.kind)
+            if keepsInMarfa { error = PadMarfaProblem.refused.message }
+        default:
+            break
+        }
+    }
+
+    /// Reads the copy's queue and acts on any answer the pad hasn't acted on yet. True while a write to the pad's item,
+    /// or to an item it left, is unanswered or blocked, or the queue can't be read.
+    private func settleQueue(of link: PadMarfaLink, in copy: WorkingCopy, through marfa: PadMarfaLibrary) async -> Bool {
+        guard let writes = try? await copy.queue.all() else { return true }
+        let answers = writes.map(PadMarfaAnswer.init)
+        marfa.forget(settleMarfaAnswers(answers).forget, in: copy)
+        guard link === marfaLink, let id = link.itemID else { return true }
+        let items = link.earlier.union([id])
+        return answers.contains { !$0.isSettled && $0.itemID.map(items.contains) == true }
     }
 
     /// The draft became a file: it keeps its text there and sends nothing more to Marfa.
@@ -205,10 +255,10 @@ extension PadDocument {
 
     /// A refused write left the server without the pad's text, so the pad is unsaved again and the next save sends
     /// all of it. A refused create made no item, so the next save creates one.
-    private func stopSending(_ link: PadMarfaLink, after answer: DrainVerdict) {
+    private func stopSending(_ link: PadMarfaLink, after kind: WriteKind) {
         link.refused = true
         link.sent = nil
-        if answer.kind == .createItem { link.itemID = nil }
+        if kind == .createItem { link.itemID = nil }
         if link === marfaLink, keepsInMarfa { savedText = "" }
     }
 

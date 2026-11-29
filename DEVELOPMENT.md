@@ -78,10 +78,51 @@ Workflow `CI` runs on pull requests, not on pushes to `main`. A superseded run i
 
 | Lane | Runs when | What it does |
 | --- | --- | --- |
-| Changes | Always | `scripts/ci-scope.mjs` lists the changed paths and picks the lanes below. Prose, `Design/`, `marfa/` and repository metadata run none. |
+| Changes | Always | `scripts/ci-scope.mjs` lists the changed paths and picks the lanes below. A path no rule names runs every lane, and so does a change to the workflow or the script. |
 | Editor | `editor/` changed | Typecheck, test and build the editor on Linux. |
-| App | Anything that can change the app | Release tag rules, generated-project check, the Native plan with window suites, and a Release build. |
+| Scripts | `scripts/`, `ci_scripts/` or `project.yml` changed | Syntax of the release and signing scripts, and the release tag rules, on Linux. |
+| App | Anything that can change the app or the unit tests | Generated-project check, the Native plan with window suites, and a Release build. |
 | ui (UIEditor), ui (UIShell), ui (UISettings) | Anything that can change what the UI tests drive, and the pull request is not a draft | One job per plan, in parallel. |
+
+What each kind of change runs:
+
+| Change | Lanes |
+| --- | --- |
+| Prose, `Design/`, `marfa/`, repository metadata | None |
+| `Tests/` (unit tests, helpers, fixtures), `TestPlans/Native.xctestplan` | App |
+| A new or removed unit test file, with its lines in the generated project | App |
+| `scripts/`, `ci_scripts/` | Scripts |
+| `editor/` tests (`*.test.ts`, `editor/test/`, `vitest.config.ts`) | Editor |
+| `UITests/`, the UI test plans, the app, the other editor files, `Config/`, `project.yml` | Every lane the change reaches, including UI |
+
+The UI lanes skip a change only when it cannot reach the app or the UI test bundle. The fixtures that `project.yml` lists for `PadUITests` count as UI files, a generated-project change counts as unit-test-only only when every changed line names a unit test file, and `project.yml` always runs the UI lanes. When a rule is in doubt, extend `scripts/ci-scope.test.mjs` and let the change run.
+
+When the editor or the generated-project check fails on a pull request, it cancels the run, so the macOS lanes stop and **CI result** goes red.
+
+#### Run times
+
+Measured on the hosted `xcode-27` runners from the pull request runs between October 30 and November 29, 2026 (39 runs, jobs from the latest 30). Times are minutes.
+
+| Lane | Median | p90 | Queue p90 |
+| --- | --- | --- | --- |
+| Changes, Editor | 0.1, 0.3 | 0.1, 0.3 | 0.0 |
+| App | 5.2 | 6.4 | 1.9 |
+| ui (UIEditor) | 14.2 | 16.7 | 1.9 |
+| ui (UISettings) | 11.9 | 13.4 | 0.2 |
+| ui (UIShell) | 11.3 | 13.2 | 6.0 |
+
+A passing pull request that ran every lane took a median of 16.7 minutes and a p90 of 35.5, because the UI lanes run in parallel and a queued macOS runner adds to the slowest one.
+
+| Change | Before | After |
+| --- | --- | --- |
+| Unit tests only (new test file and its project lines) | App and three UI lanes, about 16 minutes | App only, 6 minutes |
+| `scripts/` and editor tests only | App and three UI lanes, about 16 minutes | Scripts and Editor, 29 seconds |
+| A failed editor check | Red after every macOS lane finished | Red in about 26 seconds, macOS lanes not started |
+| A stale generated project | Three UI lanes kept running for about 13 more minutes | Run stopped at about 5 minutes |
+
+The "after" figures come from throwaway pull requests against the branch that introduced these rules. Pushes to `main` run no CI.
+
+The three UI lanes are each close to the 10 minute guideline, so a change that reaches the UI waits about 14 minutes. A fourth shard, caches for build products and retries were considered and left out: the App lane is only about 5 minutes, the queue p90 is 2 minutes or less for most lanes, and no lane failed for a reason a retry would hide. Add package caching when the Marfa Swift package becomes a dependency and a measured resolve step costs more than a minute.
 
 A failing lane uploads its logs and `.xcresult` bundles for seven days. Passing runs upload nothing.
 

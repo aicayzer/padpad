@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       editor: ${{ steps.scope.outputs.editor }}
+      scripts: ${{ steps.scope.outputs.scripts }}
       app: ${{ steps.scope.outputs.app }}
       ui: ${{ steps.scope.outputs.ui }}
     steps:
@@ -37,7 +38,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.editor == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -53,6 +57,40 @@ jobs:
           pnpm typecheck
           pnpm test
           pnpm build
+      # A failed quick check makes the macOS lanes pointless, so stop them.
+      - name: Stop the run
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+
+  # Release and signing tooling that no build runs: syntax, and the tag rules that Xcode Cloud enforces.
+  scripts:
+    name: Scripts
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install zsh
+        run: command -v zsh >/dev/null || sudo apt-get install -y zsh
+      - name: Check syntax
+        run: |
+          for script in scripts/*.sh ci_scripts/*.sh; do zsh -n "$script"; done
+          python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' scripts/upload-testflight.py
+      - name: Validate distribution tag rules
+        run: scripts/test-validate-release.sh
+      - name: Stop the run
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
 
   app:
     name: App
@@ -60,11 +98,12 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     # GitHub-hosted macOS 27 image: actions/runner-images issue 14404.
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v7
-      - name: Validate distribution tag rules
-        run: scripts/test-validate-release.sh
       - name: Verify toolchain
         run: |
           xcodebuild -version
@@ -83,6 +122,13 @@ jobs:
           xcodegen generate
           git diff --exit-code -- Pad.xcodeproj App/Info.plist App/Pad.entitlements
           test -z "$(git ls-files --others --exclude-standard Pad.xcodeproj App/Info.plist App/Pad.entitlements)"
+      # A stale generated project fails every build, so stop the other macOS lanes before they spend 12 minutes.
+      - name: Stop the run
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
       # The Native plan runs the unit suites and, because the runner is disposable, the suites that open windows.
       - name: Build and test
         env:
@@ -152,7 +198,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [changes, editor, app, ui]
+    needs: [changes, editor, scripts, app, ui]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

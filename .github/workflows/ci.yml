@@ -149,7 +149,7 @@ jobs:
             build/*.xcresult
 
   # Whole-module optimization of the Marfa package's generated types takes over 12 minutes here, so the Release
-  # build runs beside the App lane instead of after it, only when the app can change.
+  # build runs beside the App lane instead of after it, only when the app can change and the pull request is ready.
   release:
     name: Release
     needs: changes

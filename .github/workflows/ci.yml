@@ -98,7 +98,7 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     # GitHub-hosted macOS 27 image: actions/runner-images issue 14404.
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: write

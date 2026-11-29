@@ -186,6 +186,8 @@ extension PadDocument {
         dismissedAt = nil
         pendingName = nil
         dropMarfaLink()
+        // A new pad that chooses Marfa says again what keeps Marfa from taking it.
+        if choosesMarfa, let problem = marfa?.problem { error = problem.message }
         reloadEditor()
     }
 

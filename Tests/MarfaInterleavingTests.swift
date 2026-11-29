@@ -35,6 +35,7 @@ import Testing
         #expect(tally.verdicts["merged", default: 0] > 0)
         #expect(tally.recovered > 0)
         #expect(tally.relaunches > 0)
+        #expect(tally.rejoins > 0)
     }
 
     /// Walks that reach each way PadPad once broke a promise.
@@ -54,6 +55,10 @@ import Testing
         [.typeBelow, .pause, .take, .typeBelow, .pause, .dead, .quit, .save, .take],
         // Marfa stops trying a send typed over another device's rename, and the person saves again.
         [.typeBelow, .pause, .take, .editBody, .type, .rename, .pause, .dead, .save, .type, .pause],
+        // Marfa turns off before it answers the draft, the draft clears, and then Marfa refuses it.
+        [.typeBelow, .pause, .off, .clear, .refuse],
+        // Marfa turns off and on again around more typing, and the pad goes on in the same item.
+        [.typeBelow, .pause, .take, .off, .typeBelow, .on, .pause, .take],
     ]
 
     @Test(arguments: known) func aKnownWalkKeepsItsPromises(_ steps: [WalkStep]) async throws {
@@ -68,13 +73,13 @@ enum WalkStep: String, CaseIterable {
     case type, typeBelow, pause
     case take, refuse, block, dead
     case editBody, rename
-    case clear, newDraft, save, saveAs, saveDrafts, quit, off
+    case clear, newDraft, save, saveAs, saveDrafts, quit, off, on
 
     var weight: Int {
         switch self {
         case .type, .pause, .take: 6
         case .typeBelow, .editBody, .rename: 4
-        case .saveAs, .off: 1
+        case .saveAs: 1
         default: 2
         }
     }
@@ -108,6 +113,7 @@ struct WalkTally: CustomStringConvertible {
     var steps = 0
     var skipped = 0
     var relaunches = 0
+    var rejoins = 0
     var recovered = 0
     var elsewhere = 0
     var verdicts: [String: Int] = [:]
@@ -116,6 +122,7 @@ struct WalkTally: CustomStringConvertible {
         steps += walk.performed
         skipped += walk.skipped
         relaunches += walk.relaunches
+        rejoins += walk.rejoins
         recovered += walk.recoveredDrafts
         elsewhere += walk.elsewhere
         for (name, count) in walk.server.verdictCounts { verdicts[name, default: 0] += count }
@@ -124,7 +131,7 @@ struct WalkTally: CustomStringConvertible {
     var description: String {
         let answers = verdicts.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
         return "\(steps) steps run, \(skipped) skipped as not possible, \(elsewhere) edits on another device, "
-            + "\(relaunches) relaunches, "
+            + "\(relaunches) relaunches, \(rejoins) times Marfa turned on again after Off, "
             + "\(recovered) drafts shown again; PadPad's writes answered: \(answers)"
     }
 }
@@ -263,15 +270,15 @@ final class Walk {
     private var nextToken = 1
     private var heardServer = 0
     private var clock = Date(timeIntervalSince1970: 1_790_113_017)
-    private var isOff = false
     private(set) var performed = 0
     private(set) var skipped = 0
     private(set) var relaunches = 0
+    private(set) var rejoins = 0
     private(set) var recoveredDrafts = 0
     private(set) var elsewhere = 0
 
     init() async throws {
-        fixture = try await MarfaFixture(destination: .feed)
+        fixture = try await MarfaFixture(destination: .feed, reopens: true)
         fixtures = [fixture]
         let server = server
         fixture.fake.verdict = { server.verdict(for: $0) }
@@ -284,20 +291,24 @@ final class Walk {
         fixtures.first?.cleanUp()
     }
 
-    /// Runs `steps`, then lets every write be answered, and returns the first broken promise.
+    /// Runs `steps`, then turns Marfa on if it is off and lets every write be answered, and returns the first broken
+    /// promise.
     func run(_ steps: [WalkStep]) async throws -> String? {
         for (index, step) in steps.enumerated() {
-            guard !isOff else { break }
             if try await perform(step) { performed += 1 } else { skipped += 1 }
             if let broken = try await check(final: false) { return "after step \(index + 1) (\(step.rawValue)): \(broken)" }
         }
-        guard !isOff else { return nil }
+        if isOff {
+            _ = try await perform(.on)
+            if let broken = try await check(final: false) { return "after turning Marfa on: \(broken)" }
+        }
         for _ in 0..<3 { try await drain(.take) }
         if let broken = try await check(final: true) { return "after the last answers: \(broken)" }
         return nil
     }
 
     private var pad: PadDocument { fixture.pad }
+    private var isOff: Bool { fixture.settings.destination == .off }
 
     /// Whether moving away from the quick pad would ask the person, which a test can't answer.
     private var padWouldAsk: Bool {
@@ -336,10 +347,17 @@ final class Walk {
         case .editBody, .rename:
             return try await writeElsewhere(renaming: step == .rename)
         case .clear:
+            let local = !pad.keepsInMarfa && pad.url == nil
+            let shown = pad.text
             clock += 10_000
             pad.close(now: clock)
             await fixture.idle()
             pad.showCurrent(now: clock.addingTimeInterval(901))
+            // A local draft clears as drafts do, as the person was told: text only it held is theirs to let go.
+            if local, pad.text.isEmpty {
+                let reachable = server.texts + self.local() + unanswered()
+                typed.removeAll { word in shown.contains(word) && !reachable.contains { $0.contains(word) } }
+            }
         case .newDraft:
             guard !padWouldAsk else { return false }
             pad.newFile(now: clock)
@@ -363,15 +381,25 @@ final class Walk {
             guard !padWouldAsk, !fixture.workspace.documents.contains(where: \.isDirty) else { return false }
             guard await fixture.workspace.prepareToTerminate() else { return false }
             recoveredDrafts += fixture.recovered.count
-            fixture = try await MarfaFixture(destination: .feed, relaunching: fixture)
+            fixture = try await MarfaFixture(destination: fixture.settings.destination, reopens: true,
+                                             relaunching: fixture)
             fixtures.append(fixture)
             relaunches += 1
             listen()
+            await fixture.library.keptWritesDrained()
         case .off:
+            guard !isOff else { return false }
             fixture.settings.destination = .off
             try await waitUntil("the copy to close") { [fixture] in fixture.library.copy == nil }
-            isOff = true
-            return true
+            await fixture.library.switching?.value
+            await fixture.library.keptWritesDrained()
+        case .on:
+            guard isOff else { return false }
+            fixture.settings.destination = .feed
+            try await waitUntil("the copy to hydrate") { [fixture] in
+                fixture.library.copy != nil && fixture.library.hasHydrated
+            }
+            rejoins += 1
         }
         try await quiesce()
         return true
@@ -394,9 +422,10 @@ final class Walk {
     }
 
     /// Drains the queue with `outcome` for PadPad's writes, makes the copies conflicts keep, and waits until the pad
-    /// heard every answer and acted on it.
+    /// heard every answer and acted on it. While Marfa is off, PadPad hears answers only when it opens the store to
+    /// send what it kept, so the step ends with that.
     private func drain(_ outcome: ModelServer.Outcome) async throws {
-        guard fixture.library.copy != nil else { return }
+        guard fixture.library.copy != nil || isOff else { return }
         server.outcome = outcome
         defer { server.outcome = .hold }
         var answered: [String] = []
@@ -413,8 +442,14 @@ final class Walk {
                 server.sibling(try #require(copy.itemId), for: write)
             }
         }
-        for id in answered {
-            try await waitUntil("the pad to hear the answer to \(id)") { [fixture] in fixture.answers.contains(id) }
+        if isOff {
+            server.outcome = .hold
+            fixture.library.start()
+            await fixture.library.keptWritesDrained()
+        } else {
+            for id in answered {
+                try await waitUntil("the pad to hear the answer to \(id)") { [fixture] in fixture.answers.contains(id) }
+            }
         }
         try await quiesce()
         // Another device's change reaches PadPad from the server once the server took it.
@@ -431,7 +466,8 @@ final class Walk {
             default: break
             }
         }
-        for item in changed {
+        // A closed copy tells nothing; the pad reads the item again when Marfa turns on.
+        for item in changed where !isOff {
             let expected = heardServer + 1
             fixture.fake.send(Change(origin: .server(event: "item.updated", cursor: "\(nextToken)"), itemId: item,
                                      edgeId: nil))

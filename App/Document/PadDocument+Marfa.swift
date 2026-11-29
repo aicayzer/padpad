@@ -68,12 +68,27 @@ final class PadMarfaLink {
     var failed: Set<String> = []
     /// The items those writes were for.
     var failedItems: Set<String> = []
+    /// The pad's writes the server holds until the person signs in again.
+    var waitingForSignIn: Set<String> = []
+    /// Marfa turned off while the pad was kept in this item. When Marfa turns on again the pad goes on in it, on the
+    /// version it typed on, or starts a new item if the item is gone.
+    var rejoining = false
     /// The type the item was created with. Changing the setting affects new pads only.
     let type: String
 
     init(type: String, tier: Tier) {
         self.type = type
         self.tier = tier
+    }
+
+    /// The item is gone, so the pad's next send creates a new one with all of its text.
+    func startOver() {
+        itemID = nil
+        typedOn = 0
+        sent = nil
+        earlier = []
+        awaitingCopy = false
+        rejoining = false
     }
 }
 
@@ -178,8 +193,15 @@ extension PadDocument {
         var acted = false
         var forget: [String] = []
         for answer in answers {
+            if let link = marfaLink, link.writes.contains(answer.id) {
+                if case .blocked(.credentialRefused, _)? = answer.verdict {
+                    link.waitingForSignIn.insert(answer.id)
+                } else if answer.verdict != nil {
+                    link.waitingForSignIn.remove(answer.id)
+                }
+            }
             if let failure = marfa?.failure(of: answer.verdict) {
-                let recovery = PadMarfaRecovery(writes: [answer.id], itemID: answer.itemID,
+                let recovery = PadMarfaRecovery(id: answer.id, writes: [answer.id], itemID: answer.itemID,
                                                 createFailed: answer.kind == .createItem, failure: failure,
                                                 title: nil, body: nil)
                 if takeMarfaFailure(recovery) == false { acted = true }
@@ -222,7 +244,18 @@ extension PadDocument {
     /// text, so the library shows it in a draft of its own. False while the pad shows their text: on its item it stops
     /// sending and says so, until the person saves again. True when the text is still the pad's, since the writes were
     /// for an item the pad left, or the pad sent its text again since, and it sends all of its text where it is now.
+    ///
+    /// While Marfa is off the pad is a local draft, which clears as one, so the text opens in a draft of its own, and
+    /// the pad sends all of its text when Marfa turns on again.
     func takeMarfaFailure(_ recovery: PadMarfaRecovery) -> Bool? {
+        if !keepsInMarfa, let link = marfaLink, link.rejoining, !link.writes.isDisjoint(with: recovery.writes) {
+            link.handled.formUnion(recovery.writes)
+            if recovery.itemID == link.itemID {
+                link.sent = nil
+                if recovery.createFailed { link.startOver() }
+            }
+            return nil
+        }
         guard let link = marfaLink, !link.writes.isDisjoint(with: recovery.writes), keepsInMarfa else { return nil }
         let fresh = recovery.writes.subtracting(link.handled)
         guard !fresh.isEmpty else { return link.failed.isDisjoint(with: recovery.writes) }
@@ -239,14 +272,16 @@ extension PadDocument {
     }
 
     /// Reads the copy's queue and acts on any answer the pad hasn't acted on yet. True while a write to the pad's item,
-    /// or to an item it left, is unanswered or blocked, or the queue can't be read.
+    /// or to an item it left, is unanswered or blocked, or the queue can't be read. A write that never goes to the
+    /// server, and whose text the pad showed, changes the item no more, so it doesn't count.
     private func settleQueue(of link: PadMarfaLink, in copy: WorkingCopy, through marfa: PadMarfaLibrary) async -> Bool {
         guard let writes = try? await copy.queue.all() else { return true }
         let answers = writes.map(PadMarfaAnswer.init)
         marfa.forget(settleMarfaAnswers(answers).forget, in: copy)
         guard link === marfaLink, let id = link.itemID else { return true }
         let items = link.earlier.union([id])
-        return answers.contains { !$0.isSettled && $0.itemID.map(items.contains) == true }
+        let stuck = marfa.stuck(writes)
+        return answers.contains { !$0.isSettled && !stuck.contains($0.id) && $0.itemID.map(items.contains) == true }
     }
 
     /// The draft became a file: it keeps its text there and sends nothing more to Marfa.
@@ -265,13 +300,27 @@ extension PadDocument {
     }
 
     /// Pads stopped being kept in Marfa, by a sign-out or the destination turning Off: a pad that was kept there stays
-    /// as a local draft, unsaved, so it can be saved as a file and clears only as a draft does.
-    func becomeLocalDraft() {
+    /// as a local draft, unsaved, so it can be saved as a file and clears only as a draft does. Writes Marfa didn't
+    /// take go, since the pad shows their text; writes still on their way are shown again if Marfa doesn't take them.
+    /// While the copy stays, the pad keeps its item, and goes on in it if Marfa turns on again before the draft clears.
+    func becomeLocalDraft(keepingItem: Bool) {
         marfaPause.cancel()
         guard let link = marfaLink else { return }
-        marfa?.settle(link.writes)
-        marfaLink = nil
+        marfa?.settle(link.failed)
+        link.failed = []
         savedText = ""
+        if keepingItem, link.itemID != nil, !link.deletedElsewhere {
+            link.rejoining = true
+        } else {
+            marfaLink = nil
+        }
+    }
+
+    /// The person saved or discarded a draft PadPad opened with text Marfa didn't take, so its kept copy goes.
+    func forgetRecoveredDraft() {
+        guard let id = recoveredDraftID else { return }
+        workspace?.recoveredDrafts.remove(id)
+        recoveredDraftID = nil
     }
 
     /// Saves to Marfa: Feed moves the item to the library, Library sends now. Both confirm.
@@ -290,6 +339,7 @@ extension PadDocument {
         if let link = marfaLink, link.refused {
             marfa?.settle(link.failed)
             link.failed = []
+            link.failedItems = []
             link.refused = false
             await marfa?.recoveriesFinished()
         }
@@ -324,7 +374,7 @@ extension PadDocument {
         guard !link.refused, !link.deletedElsewhere, let copy = await marfa.workingCopy() else { return false }
         let fields = await marfa.fields(for: link.type)
         // While the copy opened, the pad may have become a file, cleared or signed out.
-        guard link === marfaLink, keepsInMarfa else { return false }
+        guard link === marfaLink, keepsInMarfa, await rejoin(link, in: copy, through: marfa) else { return false }
         do {
             if let id = link.itemID {
                 guard try await update(id, to: snapshot, on: link, tier: tier, fields: fields, in: copy, through: marfa)
@@ -356,6 +406,22 @@ extension PadDocument {
         }
     }
 
+    /// After Marfa was off, goes on in the pad's item, or starts a new one if the item is gone. False when the pad
+    /// moved on during the read.
+    private func rejoin(_ link: PadMarfaLink, in copy: WorkingCopy, through marfa: PadMarfaLibrary) async -> Bool {
+        guard link.rejoining, let id = link.itemID else { return true }
+        let row: Item?
+        do {
+            row = try await marfa.item(id, in: copy)
+        } catch {
+            // The copy can't say yet; the send reads the item again.
+            return isCurrent(link, on: id)
+        }
+        guard isCurrent(link, on: id) else { return false }
+        if row == nil, !link.awaitingCopy { link.startOver() } else { link.rejoining = false }
+        return true
+    }
+
     /// Sends what changed since the last send. False when the item is gone or the copy hasn't read it yet.
     private func update(_ id: String, to snapshot: PadMarfaText, on link: PadMarfaLink, tier: Tier?,
                         fields: (title: String, body: String), in copy: WorkingCopy,
@@ -370,8 +436,9 @@ extension PadDocument {
             }
             let queued = (try? await copy.queue.all()) ?? []
             guard isCurrent(link, on: id) else { return false }
+            let stuck = marfa.stuck(queued)
             let ownWritesPending = queued.contains {
-                link.writes.contains($0.id) && $0.itemId == id && !PadMarfaAnswer($0).isSettled
+                link.writes.contains($0.id) && $0.itemId == id && !PadMarfaAnswer($0).isSettled && !stuck.contains($0.id)
             }
             adopt(row, into: link, ownWritesPending: ownWritesPending)
             held = row.version
@@ -446,9 +513,16 @@ extension PadDocument {
         }
         guard isCurrent(link, on: id) else { return true }
         guard let row else {
-            if !link.awaitingCopy { markDeletedElsewhere(link) }
+            if link.rejoining, !link.awaitingCopy {
+                // The item went while Marfa was off, so the pad's text starts a new one.
+                link.startOver()
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { marfaLink = nil } else { queueMarfaSend() }
+            } else if !link.awaitingCopy {
+                markDeletedElsewhere(link)
+            }
             return true
         }
+        link.rejoining = false
         let wasAwaiting = link.awaitingCopy
         adopt(row, into: link, ownWritesPending: ownWritesPending)
         if wasAwaiting {

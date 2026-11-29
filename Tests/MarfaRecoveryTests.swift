@@ -92,9 +92,11 @@ import Testing
         try await waitUntil("the text to open as a draft") { second.recovered.count == 1 }
         #expect(second.recovered.first?.text == "typed before quitting")
         await second.library.recoveriesFinished()
+        // The next launch opens the kept draft, and nothing in the queue opens another.
         let third = try await MarfaFixture(destination: .feed, relaunching: second)
         await third.library.recoveriesFinished()
-        #expect(third.recovered.isEmpty)
+        #expect(third.recovered.map(\.text) == ["typed before quitting"])
+        #expect(third.workspace.recoveredDrafts.all().count == 1)
     }
 
     @Test func aDeadWriteOnAnEarlierPadComesBackWithoutTouchingTheQuickPad() async throws {
@@ -162,6 +164,209 @@ import Testing
         try await fixture.drain()
         try await fixture.heard(write.id)
         fixture.fake.send(Change(origin: .server(event: "item.updated", cursor: "1"), itemId: id, edgeId: nil))
+    }
+
+    @Test func aWriteUnansweredWhenMarfaTurnedOffComesBackIfMarfaRefusesItAfterTheDraftCleared() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        pad.drafts.explainedClearing = true
+        fixture.fake.verdict = { _ in nil }
+        pad.text = "typed before Off"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        let create = try #require(fixture.creates.last)
+        try await turnOff(fixture)
+        pad.close(now: Self.start)
+        pad.showCurrent(now: Self.start.addingTimeInterval(901))
+        try #require(pad.text.isEmpty)
+        // While Off, PadPad hears the answer only when it opens the store to send what it kept.
+        fixture.fake.verdict = { _ in Self.refused }
+        try await fixture.drain()
+        fixture.library.start()
+        await fixture.library.keptWritesDrained()
+        #expect(fixture.recovered.map(\.text) == ["typed before Off"])
+        #expect(try await fixture.queued().contains { $0.id == create.id } == false)
+    }
+
+    private func turnOff(_ fixture: MarfaFixture) async throws {
+        fixture.settings.destination = .off
+        try await waitUntil("the copy to close") { fixture.library.copy == nil }
+        await fixture.library.switching?.value
+        await fixture.library.keptWritesDrained()
+    }
+
+    /// Shows the text of a create Marfa refused after its draft cleared, as a draft of its own.
+    private func recoverRefused(_ text: String, in fixture: MarfaFixture) async throws -> QueuedWrite {
+        let create = try await queueAndClear(text, in: fixture)
+        fixture.fake.verdict = { _ in Self.refused }
+        try await fixture.drain()
+        try await waitUntil("the text to open as a draft") { fixture.recovered.count == 1 }
+        await fixture.library.recoveriesFinished()
+        return create
+    }
+
+    @Test func aDraftMarfaDidNotTakeIsKeptOnDiskAndOpensAgainAtLaunch() async throws {
+        let first = try await MarfaFixture(destination: .feed)
+        defer { first.cleanUp() }
+        let create = try await recoverRefused("words Marfa refused", in: first)
+        let kept = first.workspace.recoveredDrafts.all()
+        #expect(kept.map(\.text) == ["words Marfa refused"])
+        #expect(kept.first?.id == create.id)
+        #expect(kept.first?.reason == "Marfa refused it.")
+        #expect(try await first.queued().contains { $0.id == create.id } == false)
+        // PadPad stops without quitting, as after a crash.
+        let second = try await MarfaFixture(destination: .feed, relaunching: first)
+        await second.library.recoveriesFinished()
+        #expect(second.recovered.map(\.text) == ["words Marfa refused"])
+        let draft = try #require(second.recovered.first)
+        #expect(draft.isDirty)
+        #expect(draft.error == PadMessage(text: "Marfa didn’t take this draft.", hint: "Marfa refused it. Save it to keep it."))
+    }
+
+    @Test func aDraftShownJustBeforeACrashOpensOnceAtLaunch() async throws {
+        let first = try await MarfaFixture(destination: .feed)
+        defer { first.cleanUp() }
+        let workspace = first.workspace
+        // The draft opens and is kept on disk, but PadPad stops before it takes the writes out of the queue.
+        first.library.onFailure = { recovery in
+            _ = workspace.recover(recovery)
+            return false
+        }
+        let create = try await recoverRefused("shown, then a crash", in: first)
+        #expect(try await first.queued().contains { $0.id == create.id })
+        let second = try await MarfaFixture(destination: .feed, relaunching: first)
+        await second.library.recoveriesFinished()
+        second.library.recoverSoon()
+        await second.library.recoveriesFinished()
+        #expect(second.recovered.map(\.text) == ["shown, then a crash"])
+        #expect(try await second.queued().contains { $0.id == create.id } == false)
+        #expect(second.workspace.recoveredDrafts.all().count == 1)
+    }
+
+    @Test func savingARecoveredDraftAsAFileDeletesItsKeptCopy() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        _ = try await recoverRefused("saved after all", in: fixture)
+        let draft = try #require(fixture.recovered.first)
+        draft.save()
+        let url = try #require(draft.url)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "saved after all")
+        #expect(fixture.workspace.recoveredDrafts.all().isEmpty)
+        let relaunched = try await MarfaFixture(destination: .feed, relaunching: fixture)
+        #expect(relaunched.recovered.isEmpty)
+    }
+
+    @Test(arguments: [PadUnsavedChangesDecision.discard, .cancel])
+    func closingARecoveredDraftDeletesItsKeptCopyOnlyWhenThePersonDiscardsIt(
+        _ decision: PadUnsavedChangesDecision) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        _ = try await recoverRefused("closed", in: fixture)
+        let draft = try #require(fixture.recovered.first)
+        draft.resolveUnsavedChanges = { decision }
+        await draft.closeFileWindow()
+        #expect(fixture.workspace.documents.contains { $0 === draft } == (decision == .cancel))
+        #expect(fixture.workspace.recoveredDrafts.all().count == (decision == .cancel ? 1 : 0))
+    }
+
+    @Test func resetAppKeepsRecoveredDrafts() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        _ = try await recoverRefused("kept through a reset", in: fixture)
+        await fixture.workspace.resetApp()
+        #expect(fixture.workspace.resetError == nil)
+        #expect(fixture.recovered.map(\.text) == ["kept through a reset"])
+        #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == ["kept through a reset"])
+    }
+
+    @Test func savingAgainAfterARefusedCreateLeavesTheOldItemBehind() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        fixture.fake.verdict = { _ in nil }
+        pad.text = "first"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        let create = try #require(fixture.creates.last)
+        let old = try #require(create.itemId)
+        pad.text = "first, more"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        let update = try #require(fixture.updates(on: old).last)
+        _ = pad.marfaAnswered([PadMarfaAnswer(id: create.id, kind: .createItem, itemID: old, verdict: Self.refused)])
+        try #require(pad.marfaLink?.refused == true)
+        await pad.saveToMarfa()
+        #expect(fixture.creates.count == 2)
+        // The update to the old item fails with its create, after the pad sent all of its text to the new one.
+        let later = PadMarfaRecovery(id: update.id, writes: [update.id], itemID: old, createFailed: false,
+                                     failure: .refused(needsUpdate: false), title: nil, body: nil)
+        #expect(pad.takeMarfaFailure(later) == true)
+        #expect(pad.marfaLink?.refused == false)
+        #expect(pad.error == nil)
+    }
+
+    /// A pad on item `id` whose update Marfa answered with a spent key, after the person saved it again.
+    private func saveAfterASpentKey(_ fixture: MarfaFixture, on id: String) async throws -> QueuedWrite {
+        let pad = fixture.pad
+        fixture.fake.verdict = { $0.kind == .updateItem ? .blocked(reason: .keySpent) : .accepted }
+        pad.text = "kept\nstuck"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        let stuck = try #require(fixture.updates(on: id).last)
+        try await fixture.drain()
+        try await waitUntil("the pad to stop sending") { pad.marfaLink?.refused == true }
+        await fixture.library.recoveriesFinished()
+        fixture.fake.verdict = { _ in .accepted }
+        await pad.saveToMarfa()
+        let save = try #require(fixture.updates(on: id).last)
+        try await fixture.drain()
+        try await fixture.heard(save.id)
+        try #require(!pad.isDirty)
+        return stuck
+    }
+
+    @Test func aWriteStuckWithASpentKeyNeverHoldsThePadOnAnOldVersion() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("kept")
+        let stuck = try await saveAfterASpentKey(fixture, on: id)
+        // The queue keeps it: no call takes a write with a spent key out without sending it again.
+        #expect(try await fixture.queued().contains { $0.id == stuck.id })
+        let held = try #require(try await fixture.fake.copy.items.get(id))
+        pad.text += "\nlater"
+        fixture.pause.fire()
+        await fixture.idle()
+        let next = try #require(fixture.updates(on: id).last)
+        #expect(next.baseVersion == held.version)
+    }
+
+    @Test func signingOutCountsNoWriteStuckWithASpentKeyWhoseTextWasShown() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let id = try await fixture.createSent("kept")
+        _ = try await saveAfterASpentKey(fixture, on: id)
+        var asked: Int?
+        let result = await fixture.library.signOut { pads in
+            asked = pads
+            return true
+        }
+        #expect(result == .signedOut)
+        #expect(asked == nil)
+    }
+
+    @Test func aSettledWriteThatNeverGoesAgainCostsNothingToLose() {
+        let writes = [
+            UnsentWrite(id: "stuck", kind: "updateItem", itemId: "a", body: "", verdict: "blocked"),
+            UnsentWrite(id: "behind", kind: "updateItem", itemId: "a", body: "", verdict: nil),
+            UnsentWrite(id: "refused", kind: "createItem", itemId: "b", body: "", verdict: "refused"),
+            UnsentWrite(id: "waiting", kind: "updateItem", itemId: "c", body: "", verdict: nil),
+            UnsentWrite(id: "shown", kind: "updateItem", itemId: "c", body: "", verdict: "blocked"),
+        ]
+        let losing = PadMarfaLibrary.Unsent.losing(writes, settled: ["stuck", "behind", "waiting", "shown"])
+        #expect(losing.map(\.id) == ["refused", "waiting"])
+        #expect(PadMarfaLibrary.Unsent.pads(losing) == 2)
     }
 
     @Test func theClearingAlertSaysPadPadSendsTheDraftAndBringsItBack() {

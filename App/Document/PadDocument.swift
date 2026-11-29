@@ -68,6 +68,9 @@ final class PadDocument {
     @ObservationIgnored var marfaPause: any PadTypingPause = PadTimedPause()
     /// The last send or read in the chain each Marfa step waits its turn in.
     @ObservationIgnored var marfaSending: Task<Bool, Never>?
+    /// For a draft opened with text Marfa didn't take, the file `PadRecoveredDrafts` keeps it in until the person
+    /// saves or discards it.
+    @ObservationIgnored var recoveredDraftID: String?
     var isActive = false
     var settingsPresented = false
     var showSettings: @MainActor () -> Void = {}
@@ -149,7 +152,7 @@ final class PadDocument {
     let selectOpenFile: (@MainActor () async -> URL?)?
     let selectSaveFolder: (@MainActor (URL) -> URL?)?
     let selectSaveFile: (@MainActor (URL, String) async -> URL?)?
-    let resolveUnsavedChanges: (@MainActor () -> PadUnsavedChangesDecision)?
+    @ObservationIgnored var resolveUnsavedChanges: (@MainActor () -> PadUnsavedChangesDecision)?
     private let presentAlert: PadAlert.Presenter
     struct ReportedReadFailure: Equatable {
         let documentID: UUID
@@ -247,6 +250,9 @@ final class PadDocument {
         guard url == nil else { return nil }
         if keepsInMarfa, let marfa {
             if marfaLink?.refused == true { return "Marfa didn’t take this pad. Save sends it again." }
+            if marfa.problem == .signedOut || marfaLink?.waitingForSignIn.isEmpty == false {
+                return "Not sent. PadPad sends it when you sign in to Marfa again."
+            }
             return (marfaLink?.tier ?? marfa.settings.destination.tier) == .library
                 ? "Kept in your Marfa library."
                 : "Kept in your Marfa feed. Save moves it to your library."

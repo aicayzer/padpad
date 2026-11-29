@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !Self.isTestHost else { return }
         document.installShortcut()
+        workspace.restoreRecoveredDrafts()
         workspace.marfa.start()
         // SwiftUI finishes creating its scenes after the delegate's early launch callback.
         // Reapply the saved access policy once scene setup has settled, without opening a draft.

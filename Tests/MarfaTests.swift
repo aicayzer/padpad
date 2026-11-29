@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Marfa
 import MarfaTesting
@@ -892,6 +893,19 @@ import Testing
         expectStoppedSending(fixture)
     }
 
+    @Test func shareOffersSaveAsForAPadKeptInMarfa() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        _ = try await fixture.createSent("kept")
+        try #require(!pad.isDirty)
+        #expect(pad.offersSaveAs)
+        let picker = NSSharingServicePicker(items: [URL(filePath: "/tmp/example.md")])
+        let services = pad.sharePickerDelegate().sharingServicePicker(picker, sharingServicesForItems: [],
+                                                                      proposedSharingServices: [])
+        #expect(services.map(\.title) == ["Save As…"])
+    }
+
     /// Save As from Share takes the same path.
     @Test(arguments: [false, true])
     func saveAsSavesAPadKeptInMarfaAsAFileAndStopsSending(fromShare: Bool) async throws {
@@ -1085,8 +1099,10 @@ import Testing
         let pad = fixture.pad
         _ = try await fixture.createSent("kept")
         #expect(!pad.isDirty)
+        let id = try #require(pad.marfaLink?.itemID)
         fixture.settings.destination = .off
-        #expect(pad.marfaLink == nil)
+        #expect(!pad.keepsInMarfa)
+        #expect(pad.marfaLink?.itemID == id)
         #expect(pad.text == "kept")
         #expect(pad.isDirty)
         #expect(pad.canSave)
@@ -1097,6 +1113,89 @@ import Testing
         pad.showCurrent(now: start.addingTimeInterval(901))
         #expect(pad.text == "kept")
         #expect(fixture.alerts.alerts == [.draftKept(clearing: pad.drafts.clearingDescription)])
+    }
+
+    /// Turns Marfa off, then runs `whileOff` on the fake, which stays open, then turns Marfa on again.
+    private func offAndOn(_ fixture: MarfaFixture, whileOff: () async throws -> Void = {}) async throws {
+        fixture.settings.destination = .off
+        try await waitUntil("the copy to close") { fixture.library.copy == nil }
+        await fixture.library.switching?.value
+        await fixture.library.keptWritesDrained()
+        try await whileOff()
+        fixture.settings.destination = .feed
+        try await waitUntil("the copy to hydrate") { fixture.library.copy != nil && fixture.library.hasHydrated }
+        await fixture.idle()
+    }
+
+    @Test func turningMarfaOffAndOnAgainGoesOnInTheSameItem() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip\nfirst")
+        try await offAndOn(fixture) { pad.text += "\nwhile off" }
+        fixture.pause.fire()
+        await fixture.idle()
+        #expect(fixture.creates.count == 1)
+        let update = try #require(fixture.updates(on: id).last)
+        #expect(update.baseVersion == 1)
+        #expect(update.body["properties"]?.object?["body"]?.string == "Trip\nfirst\nwhile off")
+        #expect(!pad.isDirty)
+        #expect(pad.error == nil)
+    }
+
+    @Test func turningMarfaOnAgainAfterAnotherDeviceRenamedThePadSendsItAsReadOnItsVersion() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip\nfirst")
+        try await offAndOn(fixture) {
+            _ = try await fixture.fake.copy.items.update(id, Edit(properties: ["title": .string("Renamed")], baseVersion: 1))
+            try await fixture.drain()
+            pad.text += "\nwhile off"
+        }
+        fixture.pause.fire()
+        await fixture.idle()
+        #expect(fixture.creates.count == 1)
+        let update = try #require(fixture.updates(on: id).last)
+        #expect(update.baseVersion == 1)
+        #expect(update.body["properties"]?.object?["body"]?.string == "Trip\nfirst\nwhile off")
+    }
+
+    @Test func turningMarfaOnAgainAfterThePadWasDeletedElsewhereKeepsItAsANewItem() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip\nfirst")
+        try await offAndOn(fixture) {
+            _ = try await fixture.fake.copy.items.delete(id)
+            try await fixture.drain()
+        }
+        if fixture.pause.isWaiting { fixture.pause.fire() }
+        await fixture.idle()
+        #expect(fixture.creates.count == 2)
+        #expect(fixture.creates.last?.body["properties"]?.object?["body"]?.string == "Trip\nfirst")
+        #expect(pad.marfaLink?.itemID != id)
+        #expect(pad.marfaLink?.deletedElsewhere == false)
+        #expect(pad.error == nil)
+    }
+
+    @Test func aPadClearedWhileMarfaWasOffStartsANewItem() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        pad.drafts.explainedClearing = true
+        let id = try await fixture.createSent("Trip\nfirst")
+        try await offAndOn(fixture) {
+            let start = Date(timeIntervalSince1970: 1_790_113_017)
+            pad.close(now: start)
+            pad.showCurrent(now: start.addingTimeInterval(901))
+            try #require(pad.text.isEmpty)
+        }
+        pad.text = "next"
+        fixture.pause.fire()
+        await fixture.idle()
+        #expect(fixture.creates.count == 2)
+        #expect(fixture.updates(on: id).isEmpty)
     }
 
     @Test func movingBetweenFeedAndLibraryKeepsTheCopy() async throws {
@@ -1117,6 +1216,49 @@ import Testing
         defer { feed.cleanUp() }
         #expect(feed.library.problem == .signedOut)
         #expect(feed.pad.error == PadMarfaProblem.signedOut.message)
+    }
+
+    @Test func whileTheSignInIsRefusedAPadSaysItWaitsAndANewPadSaysWhy() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let waiting = "Not sent. PadPad sends it when you sign in to Marfa again."
+        pad.drafts.explainedClearing = true
+        fixture.fake.verdict = { _ in .blocked(reason: .credentialRefused) }
+        pad.text = "waiting for a sign-in"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        let create = try #require(fixture.creates.last)
+        try await fixture.drain()
+        fixture.fake.sendUpdate(CopyUpdate(reread: .parts(Reread.Parts()), connection: .keyRefused(.unauthorized(code: "unauthorized", message: "", server: nil))))
+        try await waitUntil("the sign-in to be refused") { fixture.library.problem == .signedOut }
+        try await fixture.heard(create.id)
+        #expect(pad.error == PadMarfaProblem.signedOut.message)
+        #expect(pad.draftStatus == waiting)
+        // It clears as a pad the copy holds, and the next pad says why it isn't sent.
+        let start = Date(timeIntervalSince1970: 1_790_113_017)
+        pad.close(now: start)
+        pad.showCurrent(now: start.addingTimeInterval(901))
+        #expect(pad.text.isEmpty)
+        #expect(pad.error == PadMarfaProblem.signedOut.message)
+        pad.text = "next"
+        #expect(pad.draftStatus == waiting)
+    }
+
+    @Test func aWriteWaitingForASignInIsNeverCalledKept() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        fixture.fake.verdict = { _ in .blocked(reason: .credentialRefused) }
+        pad.text = "waiting for a sign-in"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        let create = try #require(fixture.creates.last)
+        try await fixture.drain()
+        try await fixture.heard(create.id)
+        // The copy hasn't said the sign-in was refused yet, but the write's answer has.
+        #expect(fixture.library.problem == nil)
+        #expect(pad.draftStatus == "Not sent. PadPad sends it when you sign in to Marfa again.")
     }
 
     @Test func aFailedHydrationAfterASetAsideIsTriedAgainAndThenSends() async throws {
@@ -1246,6 +1388,7 @@ final class ScriptedStore: Sendable {
         var unsent = (pads: 0, writes: 0)
         var removed = false
         var setAside = true
+        var queue: (@Sendable () async throws -> [QueuedWrite])?
     }
 
     private let state = Mutex(State())
@@ -1267,11 +1410,36 @@ final class ScriptedStore: Sendable {
 
     var removed: Bool { state.withLock { $0.removed } }
 
+    /// Reads the unsent writes from this queue, as a closed store's would read, instead of `unsent`.
+    var queue: (@Sendable () async throws -> [QueuedWrite])? {
+        get { state.withLock { $0.queue } }
+        set { state.withLock { $0.queue = newValue } }
+    }
+
+    /// The writes a closed store would list: those the server hasn't taken.
+    static func unsent(_ queue: [QueuedWrite]) -> [UnsentWrite] {
+        queue.compactMap { write in
+            let verdict: String?
+            switch write.verdict {
+            case nil: verdict = nil
+            case .blocked?: verdict = "blocked"
+            case .refused?: verdict = "refused"
+            case .dead?: verdict = "dead"
+            default: return nil
+            }
+            return UnsentWrite(id: write.id, kind: "\(write.kind)", itemId: write.itemId, body: "", verdict: verdict)
+        }
+    }
+
     var files: PadMarfaLibrary.StoreFiles {
         PadMarfaLibrary.StoreFiles(
-            unsent: { [self] _ in
+            unsent: { [self] _, settled in
                 log.record("unsent")
-                let unsent = self.unsent
+                var unsent = self.unsent
+                if let queue = self.queue {
+                    let losing = PadMarfaLibrary.Unsent.losing(Self.unsent(try await queue()), settled: settled)
+                    unsent = (PadMarfaLibrary.Unsent.pads(losing), losing.count)
+                }
                 return PadMarfaLibrary.Unsent(pads: unsent.pads, writes: unsent.writes,
                                               remove: { self.state.withLock { $0.removed = true } })
             },
@@ -1362,12 +1530,16 @@ struct MarfaFixture {
     /// Unless `hydrates` is false, it waits for the copy to hydrate when Marfa is on.
     ///
     /// `relaunching` starts PadPad again over an earlier fixture's copy and settings, as after quitting: a new
-    /// workspace and library, the same queue and defaults. The earlier library hears nothing more.
+    /// workspace and library, the same queue, defaults and recovered drafts. The earlier library hears nothing more.
+    ///
+    /// With `reopens`, closing the copy leaves the fake open, so turning Marfa off and on again opens it again, and
+    /// the store's unsent writes are read from its queue.
     init(destination: PadMarfaDestination, type: String = PadMarfaSettings.defaultType, signedIn: Bool = true,
          failLookup: Bool = false, unsent: (pads: Int, writes: Int) = (0, 0), openFailures: [any Error] = [],
          setAside: Bool = true,
          hydrateFailures: [any Error] = [], instance: String? = "instance-1", recordedInstance: String? = nil,
-         instanceChanged: Bool = false, drain: FixtureDrain = .logged, relaunching previous: MarfaFixture? = nil,
+         instanceChanged: Bool = false, drain: FixtureDrain = .logged, reopens: Bool = false,
+         relaunching previous: MarfaFixture? = nil,
          before: (@MainActor (FakeCopy) async throws -> Void)? = nil, hydrates: Bool = true) async throws {
         let fake: FakeCopy
         if let previous {
@@ -1399,6 +1571,7 @@ struct MarfaFixture {
         store = ScriptedStore(log: log)
         store.unsent = unsent
         store.setAside = setAside
+        if reopens { store.queue = { try await fake.copy.queue.all() } }
         let failures = Mutex(openFailures)
         let hydrationFailures = Mutex(hydrateFailures)
         let blocked = Mutex(drain == .blocksFirst)
@@ -1442,11 +1615,13 @@ struct MarfaFixture {
                                       return true
                                   },
                                   reader: { copy, id in try await reads.read(id, in: copy) },
+                                  closer: { copy in if !reopens { await copy.close() } },
                                   retryDelay: { _ in .zero })
         let saved = root.appending(path: "Saved", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: true)
         workspace = PadWorkspace(settings: AppSettings(defaults: defaults), defaults: defaults, presentsWindows: false,
                                  defaultFolder: root, presentAlert: alerts.present, marfa: library,
+                                 recoveredDrafts: PadRecoveredDrafts(folder: root.appending(path: "Recovered Drafts")),
                                  copyPath: { _ in }, selectSaveFile: { _, name in Self.unused(name, in: saved) })
         let answers = answers
         let gate = gate
@@ -1461,6 +1636,7 @@ struct MarfaFixture {
         }
         pad.marfaPause = pause
         try await before?(fake)
+        workspace.restoreRecoveredDrafts()
         library.start()
         guard signedIn, !failLookup, destination != .off, hydrates else { return }
         _ = await library.workingCopy()

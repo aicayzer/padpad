@@ -224,7 +224,7 @@ extension PadDocument {
     var canCopyPath: Bool { url != nil || hasDraftToSave }
 
     /// A draft that can become a file: it has unsaved text, or its text is kept in Marfa.
-    private var hasDraftToSave: Bool { isDirty || (keepsInMarfa && marfaLink != nil) }
+    var hasDraftToSave: Bool { isDirty || (keepsInMarfa && marfaLink != nil) }
 
     func copyFilePath() {
         if let url {
@@ -276,6 +276,7 @@ extension PadDocument {
                 }
                 url = destination
                 stopKeepingInMarfa()
+                forgetRecoveredDraft()
                 pendingName = nil
                 baseline = bytes
                 savedText = text
@@ -367,6 +368,7 @@ extension PadDocument {
             documentScope = accessing ? destination : nil
             url = destination
             stopKeepingInMarfa()
+            forgetRecoveredDraft()
             pendingName = nil
             baseline = bytes
             // A converted copy replaces the text; otherwise a late edit stays unsaved.
@@ -417,20 +419,10 @@ extension PadDocument {
     func share(from anchor: NSView? = nil) {
         if synchronizeEditorThen({ self.share(from: anchor) }) { return }
         guard canShare, let view = anchor ?? panel?.contentView else { return }
-        // An empty draft has nothing to copy, so its menu leaves Save As out.
-        let offersSaveAs = url != nil || isDirty
         operation = .sharing
         do {
             let picker = NSSharingServicePicker(items: [try shareableURL()])
-            let delegate = PadSharePickerDelegate(
-                saveAs: offersSaveAs ? { [weak self] in self?.chooseSaveAsFromShare() } : nil,
-                onDismiss: { [weak self] in
-                    // Choosing Save As has already handed the document to its panel.
-                    if self?.operation == .sharing { self?.operation = nil }
-                    self?.sharePicker = nil
-                    self?.shareDelegate = nil
-                    if self?.panel?.isKeyWindow == false { self?.lostFocus() }
-                })
+            let delegate = sharePickerDelegate()
             picker.delegate = delegate
             sharePicker = picker
             shareDelegate = delegate
@@ -443,6 +435,22 @@ extension PadDocument {
             operation = nil
             report(error, during: .share)
         }
+    }
+
+    /// The Share menu leads with Save As when there is something to save: a file, or a draft with text, unsaved or
+    /// kept in Marfa. An empty draft has nothing to copy.
+    var offersSaveAs: Bool { url != nil || hasDraftToSave }
+
+    func sharePickerDelegate() -> PadSharePickerDelegate {
+        PadSharePickerDelegate(
+            saveAs: offersSaveAs ? { [weak self] in self?.chooseSaveAsFromShare() } : nil,
+            onDismiss: { [weak self] in
+                // Choosing Save As has already handed the document to its panel.
+                if self?.operation == .sharing { self?.operation = nil }
+                self?.sharePicker = nil
+                self?.shareDelegate = nil
+                if self?.panel?.isKeyWindow == false { self?.lostFocus() }
+            })
     }
 
     /// The Share menu's first item: saves a copy anywhere on the Mac. The document stays busy from this moment, so
@@ -489,6 +497,7 @@ extension PadDocument {
                 return !isDirty
             case .discard:
                 text = savedText
+                forgetRecoveredDraft()
                 reloadEditor()
             }
         } else {
@@ -535,6 +544,7 @@ extension PadDocument {
                 guard !isDirty else { show(); return }
             case .discard:
                 text = savedText
+                forgetRecoveredDraft()
             }
         }
         isActive = false

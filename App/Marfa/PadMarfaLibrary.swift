@@ -136,6 +136,8 @@ enum PadMarfaFailure: Equatable, Sendable {
 
 /// The text of writes Marfa didn't take, for one item, read from the queue so it can be shown again.
 struct PadMarfaRecovery: Equatable, Sendable {
+    /// The first of `writes` in queue order, which names this text wherever it is shown.
+    let id: String
     /// Every write of PadPad's to the item that won't reach Marfa: the failed ones and those waiting on them.
     let writes: Set<String>
     let itemID: String?
@@ -163,27 +165,53 @@ final class PadMarfaLibrary {
     typealias Releaser = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> Bool
     /// Reads one item from the copy.
     typealias Reader = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> Item?
+    /// Closes the copy. Tests keep the fake open, so it can be opened again.
+    typealias Closer = @Sendable (_ copy: WorkingCopy) async -> Void
 
     /// What a closed store holds that the server hasn't taken, and the removal that loses exactly that.
     struct Unsent: Sendable {
         /// The pads the writes change.
         let pads: Int
+        /// The writes whose text removing the store would lose.
         let writes: Int
         let remove: @Sendable () async throws -> Void
+
+        /// The writes whose text removing the store would lose. A write whose text PadPad showed elsewhere and that
+        /// Marfa answered without taking never goes again by itself, and neither does an unanswered one of PadPad's
+        /// shown with it behind it on the same item, so they cost nothing. A closed store gives a verdict without its
+        /// reason, so a shown write blocked only until a sign-in counts as stuck too; its text is shown elsewhere, so
+        /// losing it costs nothing either.
+        static func losing(_ writes: [UnsentWrite], settled: Set<String>) -> [UnsentWrite] {
+            var stuckItems = Set<String>()
+            return writes.filter { write in
+                guard settled.contains(write.id) else { return true }
+                if write.verdict != nil {
+                    if let item = write.itemId { stuckItems.insert(item) }
+                    return false
+                }
+                return write.itemId.map { !stuckItems.contains($0) } ?? true
+            }
+        }
+
+        /// The pads `writes` change.
+        static func pads(_ writes: [UnsentWrite]) -> Int {
+            Set(writes.map { $0.itemId ?? $0.id }).count
+        }
     }
 
     /// The store's unsent writes, its removal and setting it aside, which tests can follow.
     struct StoreFiles: Sendable {
-        var unsent: @Sendable (URL) async throws -> Unsent
+        /// Reads the store's unsent writes, given the writes whose text PadPad showed elsewhere.
+        var unsent: @Sendable (URL, _ settled: Set<String>) async throws -> Unsent
         /// Sets a damaged store aside and makes a new one with the writes it could read. True when the new store holds
         /// every unsent write of the damaged one.
         var setAside: @Sendable (URL) async throws -> Bool
 
         static let system = StoreFiles(
-            unsent: { store in
+            unsent: { store, settled in
                 let unsent = try await WorkingCopy.unsentWrites(in: store)
-                let items = Set(unsent.writes.map { $0.itemId ?? $0.id })
-                return Unsent(pads: items.count, writes: unsent.writes.count,
+                let losing = Unsent.losing(unsent.writes, settled: settled)
+                return Unsent(pads: Unsent.pads(losing), writes: losing.count,
                               remove: {
                                   guard FileManager.default.fileExists(atPath: store.path) else { return }
                                   try await WorkingCopy.remove(store: store, confirming: unsent)
@@ -219,8 +247,9 @@ final class PadMarfaLibrary {
     /// Called when a hydration finishes, so a pad can send what the copy couldn't take before it knew the type.
     @ObservationIgnored var onHydrate: (@MainActor () -> Void)?
     /// Called when pads stop being kept in Marfa, after a sign-out removed the copy or when the destination turns
-    /// Off, so the open pad becomes a local draft.
-    @ObservationIgnored var onLocalDraft: (@MainActor () -> Void)?
+    /// Off, so the open pad becomes a local draft. True when the copy stays, so the pad can go on in its item when
+    /// Marfa turns on again.
+    @ObservationIgnored var onLocalDraft: (@MainActor (_ keepsCopy: Bool) -> Void)?
     /// Called once for each item whose writes Marfa didn't take, with their text. Returns true once the text is shown
     /// somewhere, so the library takes the writes out of the queue; false leaves them for the next look.
     @ObservationIgnored var onFailure: (@MainActor (PadMarfaRecovery) -> Bool)?
@@ -230,6 +259,7 @@ final class PadMarfaLibrary {
     @ObservationIgnored private let drainer: Drainer
     @ObservationIgnored private let releaser: Releaser
     @ObservationIgnored private let reader: Reader
+    @ObservationIgnored private let closer: Closer
     @ObservationIgnored private let retryDelay: @Sendable (_ failures: Int) -> Duration
     @ObservationIgnored private let files: StoreFiles
     @ObservationIgnored private var opening: Task<WorkingCopy?, Never>?
@@ -277,6 +307,7 @@ final class PadMarfaLibrary {
          drainer: @escaping Drainer = { try? await $0.queue.drain() },
          releaser: @escaping Releaser = { try await $0.queue.release($1) },
          reader: @escaping Reader = { try await $0.items.get($1) },
+         closer: @escaping Closer = { await $0.close() },
          retryDelay: @escaping @Sendable (_ failures: Int) -> Duration = { .seconds(min(300, 5 << min($0, 6))) }) {
         self.settings = settings
         self.signIns = signIns
@@ -287,6 +318,7 @@ final class PadMarfaLibrary {
         self.drainer = drainer
         self.releaser = releaser
         self.reader = reader
+        self.closer = closer
         self.retryDelay = retryDelay
         settings.onDestinationChange = { [weak self] previous in self?.destinationChanged(from: previous) }
     }
@@ -320,6 +352,7 @@ final class PadMarfaLibrary {
     private func open(with server: Server, generation: Int) {
         let store = store
         let opener = opener
+        let closer = closer
         let files = files
         opening = Task { [weak self] in
             do {
@@ -333,7 +366,7 @@ final class PadMarfaLibrary {
                     copy = try await opener(store, server)
                 }
                 guard let self, self.generation == generation else {
-                    await copy.close()
+                    await closer(copy)
                     return nil
                 }
                 self.didOpen(copy, setAside: setAside)
@@ -354,10 +387,12 @@ final class PadMarfaLibrary {
         let store = store
         let opener = opener
         let drainer = drainer
+        let closer = closer
         let files = files
+        let settled = settings.settledWrites
         draining = Task { [weak self] in
             defer { if self?.generation == generation { self?.draining = nil } }
-            guard let unsent = try? await files.unsent(store), unsent.writes > 0, self?.generation == generation,
+            guard let unsent = try? await files.unsent(store, settled), unsent.writes > 0, self?.generation == generation,
                   let copy = try? await opener(store, server) else { return }
             if self?.generation == generation, let report = await drainer(copy), !Task.isCancelled,
                let forget = self?.answered(report.verdicts), !forget.isEmpty {
@@ -370,14 +405,19 @@ final class PadMarfaLibrary {
                 await self.recover(in: copy)
                 if !self.recoversAgain { break }
             }
-            await copy.close()
+            await closer(copy)
         }
+    }
+
+    /// Waits until the writes a store kept while Off have been sent and the store closed.
+    func keptWritesDrained() async {
+        await draining?.value
     }
 
     /// Turning Marfa on starts the library; turning it off stops following and sends only what the store kept.
     private func destinationChanged(from previous: PadMarfaDestination) {
         guard (previous == .off) != (settings.destination == .off) else { return }
-        if settings.destination == .off { onLocalDraft?() }
+        if settings.destination == .off { onLocalDraft?(true) }
         let earlier = switching
         switching = Task { [weak self] in
             await earlier?.value
@@ -620,6 +660,31 @@ final class PadMarfaLibrary {
         recoverSoon()
     }
 
+    /// The settled writes in `writes` that never go to the server: one Marfa answered without taking that stays in the
+    /// queue because no call takes it out without sending it again, such as one sent with a spent key, and an
+    /// unanswered one that waits on it. A write blocked only until a sign-in goes again, so it isn't one.
+    func stuck(_ writes: [QueuedWrite]) -> Set<String> {
+        let settled = settings.settledWrites
+        var stuck = Set<String>()
+        var unanswered = Set<String>()
+        for write in writes {
+            if write.verdict == nil { unanswered.insert(write.id) }
+            guard settled.contains(write.id) else { continue }
+            switch write.verdict {
+            case .blocked(.credentialRefused, _)?:
+                continue
+            case .blocked?:
+                stuck.insert(write.id)
+            case nil:
+                let behind = write.follows.map { stuck.contains($0) && unanswered.contains($0) } ?? false
+                if behind || !stuck.isDisjoint(with: write.dependsOn) { stuck.insert(write.id) }
+            default:
+                continue
+            }
+        }
+        return stuck
+    }
+
     /// Looks through the open copy's queue for writes Marfa didn't take, without waiting.
     func recoverSoon() {
         guard onFailure != nil, let copy else { return }
@@ -712,8 +777,9 @@ final class PadMarfaLibrary {
         let itemType = try? await copy.catalog.itemType(type ?? row?.type ?? settings.type)
         let titleField = itemType?.titleField ?? "title"
         let bodyField = itemType?.bodyField ?? "body"
+        guard let first = group.first else { return nil }
         return PadMarfaRecovery(
-            writes: Set(group.map(\.id)), itemID: itemID,
+            id: first.id, writes: Set(group.map(\.id)), itemID: itemID,
             createFailed: group.contains { $0.kind == .createItem && self.failure(of: $0.verdict) != nil },
             failure: failure,
             title: properties[titleField].map { $0 ?? "" } ?? row?.title,
@@ -773,7 +839,7 @@ final class PadMarfaLibrary {
         await closeCopy()
         let unsent: Unsent
         do {
-            unsent = try await files.unsent(store)
+            unsent = try await files.unsent(store, settings.settledWrites)
         } catch {
             problem = PadMarfaProblem(error) ?? .unavailable
             start()
@@ -796,7 +862,7 @@ final class PadMarfaLibrary {
             problem = PadMarfaProblem(error) ?? .unavailable
             return .failed
         }
-        onLocalDraft?()
+        onLocalDraft?(false)
         settings.forgetCopy()
         problem = nil
         return .signedOut
@@ -838,6 +904,6 @@ final class PadMarfaLibrary {
         instance = .unknown
         self.copy = nil
         hasHydrated = false
-        await copy?.close()
+        if let copy { await closer(copy) }
     }
 }

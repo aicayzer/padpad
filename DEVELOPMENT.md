@@ -49,7 +49,7 @@ xcodebuild -project Pad.xcodeproj -scheme Pad -testPlan Native -destination 'pla
   -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
 ```
 
-The Marfa suites (`Tests/MarfaTests.swift`) use the `marfa-swift` package's fake working copy and in-memory keychain, so they need no server and run in the Native plan.
+The Marfa suites in `Tests/MarfaTests.swift`, `Tests/MarfaRecoveryTests.swift` and `Tests/MarfaInterleavingTests.swift` use the `marfa-swift` package's fake working copy and in-memory keychain, so they need no server and run in the Native plan. `MarfaServerTests` is the one exception, described below.
 
 ### Waiting in unit tests
 

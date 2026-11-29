@@ -144,7 +144,7 @@ import Testing
         let pad = fixture.pad
         pad.text = "first"
         pad.newFile()
-        try await eventually { pad.text.isEmpty && !pad.isBusy }
+        try await waitUntil("the expired pad to clear") { pad.text.isEmpty && !pad.isBusy }
         #expect(pad.marfaLink == nil)
         #expect(fixture.fake.writes.first { $0.kind == .createItem } != nil)
         #expect(try await fixture.fake.copy.items.list(ListFilters(types: ["core.note"])).rows.map(\.body) == ["first"])
@@ -231,7 +231,7 @@ import Testing
         let id = try await fixture.createSent("mine")
         try await fixture.editElsewhere(id, body: "theirs")
         fixture.fake.send(Change(origin: .server(event: "item.updated", cursor: "1"), itemId: id, edgeId: nil))
-        try await eventually { pad.text == "theirs" }
+        try await waitUntil("the pad to reload the other device's text") { pad.text == "theirs" }
         #expect(!pad.isDirty)
         #expect(pad.marfaLink?.typedOn == 2)
         pad.text = "theirs, then mine"
@@ -306,7 +306,7 @@ import Testing
         fixture.pause.fire()
         _ = await pad.marfaSending?.value
         try await fixture.drain()
-        try await eventually { pad.marfaLink?.refused == true }
+        try await waitUntil("the refusal to stop sending") { pad.marfaLink?.refused == true }
         #expect(pad.error == problem.message)
         #expect(pad.text == "refused")
         #expect(pad.isDirty)
@@ -332,7 +332,7 @@ import Testing
         fixture.pause.fire()
         _ = await pad.marfaSending?.value
         try await fixture.drain()
-        try await eventually { pad.marfaLink?.refused == true }
+        try await waitUntil("the refusal to stop sending") { pad.marfaLink?.refused == true }
         #expect(pad.marfaLink?.itemID == nil)
         fixture.fake.verdict = { _ in .accepted }
         await pad.saveToMarfa()
@@ -351,7 +351,7 @@ import Testing
         fixture.pause.fire()
         _ = await pad.marfaSending?.value
         try await fixture.drain()
-        try await eventually { pad.marfaLink?.itemID == "kept-copy" }
+        try await waitUntil("the pad to follow the kept copy") { pad.marfaLink?.itemID == "kept-copy" }
         #expect(pad.error == PadDocument.keptBoth)
         #expect(pad.marfaLink?.awaitingCopy == true)
         #expect(pad.marfaLink?.deletedElsewhere == false)
@@ -748,7 +748,7 @@ struct MarfaFixture {
         library.start()
         guard signedIn else { return }
         _ = await library.workingCopy()
-        try await eventually { [library] in library.hasHydrated }
+        try await waitUntil("the copy to hydrate") { [library] in library.hasHydrated }
         pause.cancel()
     }
 
@@ -786,12 +786,3 @@ struct MarfaFixture {
     }
 }
 
-/// Waits, a turn of the main actor at a time, until `condition` holds.
-@MainActor
-func eventually(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    for _ in 0..<2_000 {
-        if condition() { return }
-        await Task.yield()
-    }
-    Issue.record("the condition never held", sourceLocation: sourceLocation)
-}

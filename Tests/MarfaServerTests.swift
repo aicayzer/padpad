@@ -44,7 +44,7 @@ struct MarfaServerTests {
 
         library.start()
         var copy = try #require(await library.workingCopy())
-        try await until { library.hasHydrated }
+        try await waitUntil("the copy to hydrate from the server", timeout: .seconds(30)) { library.hasHydrated }
 
         // 1. The first text creates the item in the feed.
         await send("PadPad server test \(run)\n\nfirst")
@@ -121,15 +121,4 @@ enum MarfaServer {
         await copy.close()
         return item
     }
-}
-
-/// Waits for something the network decides, checking every 50 milliseconds for up to 30 seconds.
-@MainActor
-func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    let deadline = ContinuousClock.now + .seconds(30)
-    while ContinuousClock.now < deadline {
-        if condition() { return }
-        try await Task.sleep(for: .milliseconds(50))
-    }
-    Issue.record("the condition never held", sourceLocation: sourceLocation)
 }

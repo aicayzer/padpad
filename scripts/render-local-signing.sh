@@ -52,3 +52,5 @@ trap 'rm -f "$temp"' EXIT
 } > "$temp"
 mv "$temp" Config/Local.xcconfig
 print 'Rendered local signing configuration.'
+
+# proof

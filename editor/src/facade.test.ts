@@ -444,3 +444,5 @@ describe("native bridge facade", () => {
     expect(facade.normalizeLink("javascript:alert(1)")).toBeNull();
   });
 });
+
+// proof

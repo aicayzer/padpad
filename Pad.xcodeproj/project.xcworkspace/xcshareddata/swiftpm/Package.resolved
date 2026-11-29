@@ -1,13 +1,13 @@
 {
-  "originHash" : "aba79ede989cdda05b002d491aef20320e7cfed49c22ea6c6507fc43114d44d5",
+  "originHash" : "7e47959d49b2f48c59a86d44a7b0c714de38a697911bcd6ae9baaedaa001c0c5",
   "pins" : [
     {
       "identity" : "inkkit",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/aicayzer/inkkit",
+      "location" : "https://github.com/withmarfa/inkkit",
       "state" : {
-        "revision" : "c451dfffd81e8ea1adf4771714ae49cf8aadcaac",
-        "version" : "0.7.17"
+        "revision" : "2f4023216821188c95d1c24cfe1b6cdba617d9b0",
+        "version" : "0.8.0"
       }
     },
     {

@@ -1,6 +1,6 @@
 # Development
 
-PadPad is a native SwiftUI/AppKit app with an offline InkKit editor for Markdown and RTF. RTF files convert through the `InkKitRTF` Swift package from the InkKit repository, at the same version as the bundled `@aicayzer/inkkit` package. Read [AGENTS.md](AGENTS.md) for architecture and contribution conventions, and [RELEASING.md](RELEASING.md) for distribution.
+PadPad is a native SwiftUI/AppKit app with an offline InkKit editor for Markdown and RTF. RTF files convert through the `InkKitRTF` Swift package from the InkKit repository, at the same version as the bundled `@withmarfa/inkkit` package. Read [AGENTS.md](AGENTS.md) for architecture and contribution conventions, and [RELEASING.md](RELEASING.md) for distribution.
 
 ## Requirements
 

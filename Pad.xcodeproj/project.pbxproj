@@ -539,7 +539,7 @@
 			mainGroup = 20483AF36C1E7453A8FCB403;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				056C7E38572EAC60068A56E7 /* XCRemoteSwiftPackageReference "inkkit" */,
+				DB352AB18BD66BBB87063398 /* XCRemoteSwiftPackageReference "inkkit" */,
 				C1B54B557F3434BE99D6F254 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -1029,20 +1029,20 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		056C7E38572EAC60068A56E7 /* XCRemoteSwiftPackageReference "inkkit" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/aicayzer/inkkit";
-			requirement = {
-				kind = exactVersion;
-				version = 0.7.17;
-			};
-		};
 		C1B54B557F3434BE99D6F254 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/sindresorhus/KeyboardShortcuts";
 			requirement = {
 				kind = exactVersion;
 				version = 3.1.0;
+			};
+		};
+		DB352AB18BD66BBB87063398 /* XCRemoteSwiftPackageReference "inkkit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/withmarfa/inkkit";
+			requirement = {
+				kind = exactVersion;
+				version = 0.8.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -1055,12 +1055,12 @@
 		};
 		7E753BA9CB1BD2867C407CFA /* InkKitRTF */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 056C7E38572EAC60068A56E7 /* XCRemoteSwiftPackageReference "inkkit" */;
+			package = DB352AB18BD66BBB87063398 /* XCRemoteSwiftPackageReference "inkkit" */;
 			productName = InkKitRTF;
 		};
 		F21C84F06F2B2F20E23C6FC0 /* InkKitRTF */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 056C7E38572EAC60068A56E7 /* XCRemoteSwiftPackageReference "inkkit" */;
+			package = DB352AB18BD66BBB87063398 /* XCRemoteSwiftPackageReference "inkkit" */;
 			productName = InkKitRTF;
 		};
 /* End XCSwiftPackageProductDependency section */

@@ -1263,7 +1263,15 @@ import Testing
         try Data("Just text".utf8).write(to: notRTF)
         let damaged = root.appending(path: "damaged.rtf")
         try Data(#"{\rtf1\ansi {\b unbalanced"#.utf8).write(to: damaged)
+        let hidden = root.appending(path: "hidden.rtf")
+        try Data(#"{\rtf1\ansi Shown {\v hidden} text}"#.utf8).write(to: hidden)
+        let tracked = root.appending(path: "tracked.rtf")
+        try Data(#"{\rtf1\ansi Kept {\deleted removed} text}"#.utf8).write(to: tracked)
         let cases: [(URL, PadAlert)] = [
+            (hidden, PadAlert(title: "PadPad can’t open this document",
+                              message: "This document has hidden text that PadPad can’t keep. Open it in TextEdit instead.")),
+            (tracked, PadAlert(title: "PadPad can’t open this document",
+                               message: "This document has tracked deletions that PadPad can’t keep. Open it in TextEdit instead.")),
             (picture, PadAlert(title: "PadPad can’t open this document",
                                message: "This document has pictures or other content PadPad can’t keep. Open it in TextEdit instead.")),
             (package, try #require(PadError.unsupported.alert(during: .open))),
@@ -1299,6 +1307,8 @@ import Testing
         }
         #expect(message([.equation]) == "This document has equations that PadPad can’t keep. Open it in TextEdit instead.")
         #expect(message([.largeTable]) == "This document has a very large table that PadPad can’t keep. Open it in TextEdit instead.")
+        #expect(message([.hiddenText, .trackedChanges])
+                == "This document has hidden text and tracked deletions that PadPad can’t keep. Open it in TextEdit instead.")
         #expect(message([.mergedTableCells, .footnote, .equation])
                 == "This document has merged table cells, footnotes, and equations that PadPad can’t keep. Open it in TextEdit instead.")
         #expect(message([.attachment, .equation])

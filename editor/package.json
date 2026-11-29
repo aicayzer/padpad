@@ -12,7 +12,7 @@
     "format:check": "prettier --check ."
   },
   "dependencies": {
-    "@aicayzer/inkkit": "0.7.17"
+    "@withmarfa/inkkit": "0.8.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

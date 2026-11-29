@@ -8,9 +8,9 @@ importers:
 
   .:
     dependencies:
-      '@aicayzer/inkkit':
-        specifier: 0.7.17
-        version: 0.7.17
+      '@withmarfa/inkkit':
+        specifier: 0.8.0
+        version: 0.8.0
     devDependencies:
       '@types/node':
         specifier: ^26.6.6
@@ -35,10 +35,6 @@ importers:
         version: 5.1.0(@types/node@26.6.6)(jsdom@31.0.1)(vite@8.3.8(@types/node@26.6.6))
 
 packages:
-
-  '@aicayzer/inkkit@0.7.17':
-    resolution: {integrity: sha512-4qN5N1pm5AOBWhkSTwjuQyv9MiS12OCp5+3RKz5w7s4dCPyICF62So7i6+nkXT0KDBYe3s+0j0jJLAS4+9ieQQ==}
-    engines: {node: '>=26'}
 
   '@emnapi/core@2.0.0-beta.2':
     resolution: {integrity: sha512-MzCVoWtcg4Pm2B3je5mMvYMvj3MmBKw+fU7vbsJc9/iT8ip6/eYIHo/Dsm/mr+wsHB6SEyJDuxB09Yy6r/8+4A==}
@@ -339,6 +335,9 @@ packages:
 
   '@vitest/spy@5.1.0':
     resolution: {integrity: sha512-2DPO5OMHWKrBngC+fCmTQqemNF0gidRhp3lxbBmRhW+M1XJrfgPpqNqWVevXtn2f2ufD5ZaR1B6B641aAlcX5A==}
+
+  '@withmarfa/inkkit@0.8.0':
+    resolution: {integrity: sha512-IiLvd8WK/R+Ii/GMF/pgBxu9EAd9hZ2VwVd7+/Nmv+z6a/C+Jht8SEj9kzLX+ZWcHLdfDIBGx/eRCYa+nILN/A==}
 
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
@@ -716,8 +715,6 @@ packages:
 
 snapshots:
 
-  '@aicayzer/inkkit@0.7.17': {}
-
   '@emnapi/core@2.0.0-beta.2':
     dependencies:
       '@emnapi/wasi-threads': 2.2.0
@@ -898,6 +895,8 @@ snapshots:
       vite: 8.3.8(@types/node@26.6.6)
 
   '@vitest/spy@5.1.0': {}
+
+  '@withmarfa/inkkit@0.8.0': {}
 
   assertion-error@2.0.1: {}
 

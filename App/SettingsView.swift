@@ -292,7 +292,7 @@ struct SettingsView: View {
     private var draftExplanation: String {
         let drafts = document.drafts
         switch drafts.keeping {
-        case .folder: return "The quick pad saves its draft when you close it or switch apps."
+        case .folder: return "PadPad saves drafts to the folder when you close it. A new draft starts \(drafts.clearingDescription)."
         case .untilCleared: return "Unsaved drafts clear \(drafts.clearingDescription)."
         }
     }

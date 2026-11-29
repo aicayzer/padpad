@@ -174,4 +174,40 @@ import Testing
         settings.accent = .system
         #expect(settings.accentColor == Color(nsColor: .controlAccentColor))
     }
+
+    @Test func draftsMenuIsTheAutomaticSavingSettingAsAChoice() {
+        let suite = "pad-settings-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let drafts = PadDraftSettings(defaults: defaults)
+        #expect(drafts.destination == .thisMac)
+        #expect(drafts.keeping == .untilCleared)
+        #expect(PadDraftKeeping.untilCleared.title == "Keep until cleared")
+        #expect(PadDraftKeeping.folder.title == "Folder")
+        drafts.keeping = .folder
+        #expect(drafts.saveAutomatically)
+        #expect(defaults.bool(forKey: "pad.saveAutomatically"))
+        #expect(PadDraftSettings(defaults: defaults).keeping == .folder)
+        drafts.keeping = .untilCleared
+        #expect(!drafts.saveAutomatically)
+        #expect(!defaults.bool(forKey: "pad.saveAutomatically"))
+    }
+
+    @Test func saveDestinationPersistsAndResets() {
+        let suite = "pad-settings-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let drafts = PadDraftSettings(defaults: defaults)
+        drafts.destination = .thisMac
+        #expect(defaults.string(forKey: "pad.saveDestination") == "thisMac")
+        #expect(PadSaveDestination.allCases == [.thisMac])
+        #expect(PadSaveDestination.thisMac.title == "This Mac")
+        #expect(!PadSaveDestination.thisMac.convertsRichText)
+        defaults.set("somewhereRemoved", forKey: "pad.saveDestination")
+        #expect(PadDraftSettings(defaults: defaults).destination == .thisMac)
+        drafts.keeping = .folder
+        drafts.reset()
+        #expect(drafts.destination == .thisMac)
+        #expect(drafts.keeping == .untilCleared)
+    }
 }

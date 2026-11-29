@@ -719,6 +719,25 @@ import Testing
         #expect(files.isDirty)
     }
 
+    @Test func saveAsChosenFromShareKeepsTheDocumentBusyFromTheMomentOfTheChoice() async throws {
+        let selection = PendingPadSelection()
+        let (files, root, _, _) = try fixture(selectSaveFile: { _, _ in await selection.select() })
+        defer { try? FileManager.default.removeItem(at: root) }
+        files.text = "share me"
+        // The Share menu holds the document while it is open.
+        files.operation = .sharing
+        files.chooseSaveAsFromShare()
+        // Nothing has run yet: the menu closing right now must already find the document busy.
+        #expect(files.isBusy)
+        #expect(files.operation == .filePanel)
+        await selection.waitUntilPresented()
+        #expect(files.isBusy)
+        selection.complete(nil)
+        for _ in 0..<200 where files.isBusy { await Task.yield() }
+        #expect(!files.isBusy)
+        #expect(files.url == nil)
+    }
+
     @Test func canceledAndFailedSaveAsPreserveDocument() async throws {
         let selection = PendingPadSelection()
         let alerts = AlertRecorder()

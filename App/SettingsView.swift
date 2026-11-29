@@ -103,7 +103,6 @@ struct SettingsView: View {
                     .disabled(login.updating)
                 if login.status == .requiresApproval { Button("Allow in Login Items…") { login.openSystemSettings() }.tint(.primary) }
                 if let error = login.error { Text(error).foregroundStyle(Color("ErrorColor")) }
-                Toggle("Keep quick pad on top", isOn: $document.floating)
                 Picker("Open PadPad from", selection: Binding(
                     get: { settings.access },
                     set: { settings.setAccess($0, from: settingsWindow) }
@@ -116,27 +115,30 @@ struct SettingsView: View {
                 Text("File windows appear in the Dock while they are open.")
                 if let error = settings.activationPolicyError { Text(error).foregroundStyle(Color("ErrorColor")) }
             }
-
-        }.formStyle(.grouped)
-    }
-
-    private var editor: some View {
-        @Bindable var settings = settings
-        return Form {
             Section {
-                windowSize("Quick pad", width: $settings.quickPadWidth, height: $settings.quickPadHeight,
+                Toggle("Keep quick pad on top", isOn: $document.floating)
+                    .accessibilityIdentifier("keepQuickPadOnTop")
+                windowSize("Quick pad size", name: "Quick pad", width: $settings.quickPadWidth, height: $settings.quickPadHeight,
                            identifier: "quickPadDefault", optionsIdentifier: "quickPadSizeOptions",
                            useCurrent: { workspace.useCurrentQuickPadSize() },
                            restore: { settings.restoreQuickPadSize() })
-                windowSize("File windows", width: $settings.fileWindowWidth, height: $settings.fileWindowHeight,
+                windowSize("File window size", name: "File window", width: $settings.fileWindowWidth, height: $settings.fileWindowHeight,
                            identifier: "fileWindowDefault", optionsIdentifier: "fileWindowSizeOptions",
                            canUseCurrent: workspace.canUseFileSize,
                            useCurrent: { workspace.useCurrentFileSize() },
                            restore: { settings.restoreFileWindowSize() })
                 Toggle("Snap quick pad to default position", isOn: $settings.snapQuickPadToCenter)
-            } header: { Text("Window size") } footer: {
+                    .accessibilityIdentifier("snapQuickPad")
+            } header: { Text("Windows") } footer: {
                 Text("Width × height, in points.")
             }
+        }.formStyle(.grouped)
+    }
+
+    private var editor: some View {
+        @Bindable var settings = settings
+        @Bindable var drafts = document.drafts
+        return Form {
             Section {
                 Toggle("Limit text width", isOn: $settings.limitTextWidth)
                     .accessibilityIdentifier("limitTextWidth")
@@ -154,23 +156,35 @@ struct SettingsView: View {
                     }
                     .disabled(!settings.limitTextWidth)
                 }
-                Toggle("Show format switch", isOn: $settings.showFormatToggle)
-                    .accessibilityIdentifier("showFormatToggle")
             } header: { Text("Text") } footer: {
                 Text("Keeps text centered in wider windows.")
+            }
+            Section {
+                enabledFormats
+                Picker("Default format", selection: $drafts.format) {
+                    ForEach(drafts.enabledFormats) { format in
+                        Text("\(format.name) (.\(format.rawValue))").tag(format)
+                    }
+                }
+                .tint(.primary)
+                .accessibilityIdentifier("defaultFormat")
+                Toggle("Show format switch", isOn: $settings.showFormatToggle)
+                    .accessibilityIdentifier("showFormatToggle")
+            } header: { Text("Formats") } footer: {
+                if drafts.destination.convertsRichText { Text("Rich text pads go to Marfa as Markdown.") }
             }
         }.formStyle(.grouped)
     }
 
-    private func windowSize(_ label: String, width: Binding<Double>, height: Binding<Double>,
+    private func windowSize(_ label: String, name: String, width: Binding<Double>, height: Binding<Double>,
                             identifier: String, optionsIdentifier: String, canUseCurrent: Bool = true,
                             useCurrent: @escaping () -> Void, restore: @escaping () -> Void) -> some View {
         LabeledContent(label) {
             HStack(spacing: 4) {
-                dimensionField(value: width, label: "\(label) width", identifier: identifier + "Width")
+                dimensionField(value: width, label: "\(name) width", identifier: identifier + "Width")
                 Text("×").foregroundStyle(.secondary)
-                dimensionField(value: height, label: "\(label) height", identifier: identifier + "Height")
-                SettingsOptionsMenu(label: "\(label) size options", identifier: optionsIdentifier,
+                dimensionField(value: height, label: "\(name) height", identifier: identifier + "Height")
+                SettingsOptionsMenu(label: "\(name) size options", identifier: optionsIdentifier,
                                     primaryTitle: "Use Current Size", primaryEnabled: canUseCurrent,
                                     primary: useCurrent, secondaryTitle: "Restore Default", secondary: restore)
                     .frame(width: 18, height: 22)
@@ -194,31 +208,15 @@ struct SettingsView: View {
 
     private var files: some View {
         @Bindable var drafts = document.drafts
-        return ScrollViewReader { scroll in
-            Form {
-                Section {
-                    enabledFormats
-                        .id("quickPadFormat")
-                    Picker("Default format", selection: $drafts.format) {
-                        ForEach(drafts.enabledFormats) { format in
-                            Text("\(format.name) (.\(format.rawValue))").tag(format)
-                        }
-                    }
-                    .tint(.primary)
-                    .accessibilityIdentifier("defaultFormat")
-                    Toggle("Save automatically", isOn: $drafts.saveAutomatically)
-                        .accessibilityIdentifier("saveAutomatically")
-                    Picker("Clear draft", selection: $drafts.reusePeriod) {
-                        ForEach(PadReuse.allCases) { period in
-                            Text(period.title).tag(period)
-                        }
-                    }
-                    .tint(.primary)
-                    .accessibilityIdentifier("draftLifetime")
-                } header: { Text("Drafts") } footer: {
-                    Text(draftExplanation)
+        return Form {
+            Section {
+                Picker("Save to", selection: $drafts.destination) {
+                    ForEach(PadSaveDestination.allCases) { Text($0.title).tag($0) }
                 }
-                Section {
+                .tint(.primary)
+                .accessibilityIdentifier("saveDestination")
+                switch drafts.destination {
+                case .thisMac:
                     LabeledContent("Folder") {
                         HStack(spacing: 5) {
                             Image(nsImage: NSWorkspace.shared.icon(forFile: document.folder.path))
@@ -236,36 +234,50 @@ struct SettingsView: View {
                             .accessibilityIdentifier("chooseSaveFolder")
                             .accessibilityLabel("Choose save folder")
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text("Filename pattern").fixedSize()
-                            Spacer(minLength: 0)
-                            Text(document.namePreview)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .help(document.namePreview)
-                                .accessibilityLabel("Filename example: \(document.namePreview)")
-                        }
-                        PadNameField(parts: $drafts.nameParts).frame(height: 34)
-                    }
-                    Toggle("Restart numbering each day", isOn: $drafts.resetsNumberDaily)
-                        .accessibilityIdentifier("resetNumberDaily")
                     Toggle("Copy path after saving", isOn: $drafts.copiesPathAfterSaving)
                         .accessibilityIdentifier("copyPathAfterSaving")
-                } header: { Text("Storage") } footer: {
-                    if document.needsFolderSelection {
-                        Text("Choose a folder here or when you first save.")
-                    }
-                    if let error = document.folderError { Text(error).foregroundStyle(Color("ErrorColor")) }
                 }
+            } header: { Text("Saving") } footer: {
+                if document.needsFolderSelection, drafts.destination == .thisMac {
+                    Text("Choose a folder here or when you first save.")
+                }
+                if let error = document.folderError { Text(error).foregroundStyle(Color("ErrorColor")) }
             }
-            .formStyle(.grouped)
-            .onAppear {
-                scroll.scrollTo("quickPadFormat", anchor: .top)
+            Section {
+                Picker("Drafts", selection: $drafts.keeping) {
+                    ForEach(PadDraftKeeping.allCases) { Text($0.title).tag($0) }
+                }
+                .tint(.primary)
+                .accessibilityIdentifier("draftKeeping")
+                Picker("Clear draft", selection: $drafts.reusePeriod) {
+                    ForEach(PadReuse.allCases) { period in
+                        Text(period.title).tag(period)
+                    }
+                }
+                .tint(.primary)
+                .accessibilityIdentifier("draftLifetime")
+            } header: { Text("Drafts") } footer: {
+                Text(draftExplanation)
             }
-        }
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text("Name pattern").fixedSize()
+                        Spacer(minLength: 0)
+                        Text(document.namePreview)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(document.namePreview)
+                            .accessibilityLabel("Name example: \(document.namePreview)")
+                    }
+                    PadNameField(parts: $drafts.nameParts).frame(height: 34)
+                }
+                Toggle("Restart numbering each day", isOn: $drafts.resetsNumberDaily)
+                    .accessibilityIdentifier("resetNumberDaily")
+            } header: { Text("Names") }
+        }.formStyle(.grouped)
     }
 
     private var enabledFormats: some View {
@@ -279,12 +291,10 @@ struct SettingsView: View {
 
     private var draftExplanation: String {
         let drafts = document.drafts
-        let fresh = drafts.reusePeriod == .alwaysNew ? "each time you open it"
-            : "when you open it \(drafts.reusePeriod.title) after closing it"
-        if drafts.saveAutomatically {
-            return "The quick pad saves its draft when you close it or switch apps, and starts a new draft \(fresh)."
+        switch drafts.keeping {
+        case .folder: return "PadPad saves drafts to the folder when you close it. A new draft starts \(drafts.clearingDescription)."
+        case .untilCleared: return "Unsaved drafts clear \(drafts.clearingDescription)."
         }
-        return "Unsaved drafts clear \(drafts.clearingDescription). Saved files are kept."
     }
 
     private var about: some View {

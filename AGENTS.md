@@ -18,7 +18,9 @@ Commands, tests and CI are in [DEVELOPMENT.md](DEVELOPMENT.md); distribution is 
 ### Header and formatting
 
 - The Aa control beside Share opens the formatting menu at every window width. It lists only the commands the loaded format supports, taken from InkKit command state: RTF shows alignment instead of headings, quotes and code blocks.
-- The right header orders Aa, Share and Save. Window and file actions stay in the native menus.
+- The right header orders Aa, Share, History and Save. Window and file actions stay in the native menus.
+- The Share menu starts with **Save As…** (left out for an empty draft, which has nothing to save), then the system's sharing services.
+- **History** (`clock.arrow.circlepath`, quick pad only) lists the files the quick pad saved (saves, renames and Save As), newest first, up to 20, under Today, Yesterday and then each date, with the time before each name. The pad the quick pad shows now is ticked. Choosing another opens it in its own window and leaves the quick pad's text alone; choosing the ticked one changes nothing. The last item, **Open…**, shows the Open panel at the save folder. History works without any account. Each entry is an app-scoped bookmark (`PadRecentPads`); a file deleted from a connected volume drops out at launch and when chosen, a file on a volume that is not connected stays, and Reset App clears the list. Files opened, and files saved from file windows, are not recorded.
 - The title of an unsaved draft is **Draft**, fainter than a saved file's name; its tooltip says when it clears. Renaming a draft starts from the name Save would give it.
 - Share always works: an empty draft shares an empty file named as it would be saved, without saving it or using up its number.
 - Save reads **Saved** when the file is up to date, and then only confirms. An empty draft has nothing to save, so Save is disabled and ⌘S does nothing.
@@ -29,12 +31,12 @@ Commands, tests and CI are in [DEVELOPMENT.md](DEVELOPMENT.md); distribution is 
 
 Scratch text is intentionally temporary, because the quick pad is a scratch surface and not a library.
 
-- Defaults: automatic saving off, drafts clear 30 minutes after closing.
+- Defaults: drafts kept until cleared (not saved to the folder), clearing 30 minutes after closing.
 - Closing hides the quick pad. Reopening within the configured time away restores the text. Reopening after expiry starts a new empty draft, with no recovery archive or discard prompt. This applies to a saved file in the quick pad too: the file stays on disk, and the pad starts fresh. A saved file with unsaved edits never clears.
 - The first time unsaved text would clear, PadPad keeps it and explains once, in an alert, how drafts clear, with Open Settings as the alternative to OK. Reset App shows the explanation again.
 - Start the interval on dismissal and restart it after every reopen and dismiss cycle. Never expire active text. Settings and owned dialogs are not dismissal.
 - Do not discard scratch text on close or focus loss. It lives in memory only, so quitting does not preserve it.
-- Automatic saving and explicit Save preserve work as files; automatic saving happens when the quick pad closes, including when you switch apps. Generated names never replace a file: the number skips taken names, and restarts at 1 each day unless that setting is off. Expiry must never delete a saved file or silently discard edits to an opened file.
+- The Drafts menu in Files settings chooses what happens to an unsaved draft: **Keep until cleared** (the default) or **Folder**, which saves it as a file when the quick pad closes, including when you switch apps. Explicit Save preserves work as a file too. Clear draft still applies with Folder: the saved file stays on disk and the quick pad starts a new draft after the time away. Generated names never replace a file: the number skips taken names, and restarts at 1 each day unless that setting is off. Expiry must never delete a saved file or silently discard edits to an opened file.
 - Discarded-draft recovery is deferred. Do not add an archive or retention mechanism.
 
 ### Formats
@@ -44,7 +46,7 @@ Scratch text is intentionally temporary, because the quick pad is a scratch surf
 - **RTF** opens through `InkKitRTF` and edits in InkKit's formatted mode. `PadDocument.text` holds RTF as canonical `RichTextDocument` JSON (`PadRichText`). If the converter refuses a file (pictures, RTFD, merged cells and other content it cannot keep), leave it closed with an alert; never open it in a way a later save could overwrite. An unedited RTF file is never rewritten, and an unedited Save As copies its bytes. RTFD packages are an unsupported type.
 - The footer format button cycles unsaved quick-pad drafts through the enabled formats in MD, TXT, RTF order. MD and TXT keep the exact source. A switch to or from RTF converts, and any conversion that loses something, including every RTF to TXT switch, needs confirmation first.
 - File-backed windows respect their extension and omit the footer switch. Explicit Save As can convert a copy and keep the original.
-- Settings: Files puts Enabled formats and Default format at the top of Drafts. Enabled formats uses a native pop-up button with independently checked menu items. Editor controls format-button visibility under Text.
+- Settings: Editor holds Enabled formats, Default format and Show format switch under Formats. Enabled formats uses a native pop-up button with independently checked menu items.
 
 ### Images and wiki links
 
@@ -75,7 +77,15 @@ Scratch text is intentionally temporary, because the quick pad is a scratch surf
 ### Onboarding and reset
 
 - Onboarding appears on the first intentional opening of an empty draft, never on background launch or file opening. Next opens shortcut practice. Done stays disabled until the configured global shortcut succeeds, Return performs the enabled primary action, and arrow keys move between the two pages without completing practice. Skip stays available without a configured shortcut. Replay preserves the current document.
-- Reset App resets preferences, shortcuts and onboarding without deleting writing or saved files. Capture every live editor before reset or termination.
+- Reset App resets preferences, shortcuts, History and onboarding without deleting writing or saved files. Capture every live editor before reset or termination.
+
+### Settings
+
+- Tabs, in order: General, Editor, Files, Shortcuts, About. Every footer is one line.
+- **General:** Appearance (Appearance, Accent, Menu bar icon); PadPad (Open at login, Open PadPad from); Windows (Keep quick pad on top, Quick pad size, File window size, Snap quick pad to default position).
+- **Editor:** Text (Limit text width, Column width); Formats (Enabled formats, Default format, Show format switch).
+- **Files:** Saving (Save to, Folder, Copy path after saving); Drafts (Drafts, Clear draft); Names (Name pattern, Restart numbering each day). Save to offers `PadSaveDestination`; each case decides which rows follow it and whether rich text is converted on the way (`convertsRichText`).
+- **Shortcuts** and **About** hold the shortcut recorders, diagnostics and Reset App.
 
 ## Document safety
 
@@ -84,7 +94,7 @@ Scratch text is intentionally temporary, because the quick pad is a scratch surf
 
 ## Architecture
 
-- `App/Document/` owns document state, persistence, naming, format conversion and the windows. `PadDocument` keeps its state in `PadDocument.swift`, with one extension file per concern: editor bridge, quick-pad lifecycle, format switching, and files. `PadDraftSettings` holds the Files settings, shared by every document. `PadWindowInput` holds the keyboard and focus handling both window types share. `PadReferences` finds and reads the images and notes a document refers to, and `PadFolderAccess` keeps folder grants. `App/Editor/` owns the offline InkKit bridge (Markdown and RTF), the page's scheme handler and error rule (`PadEditorPage`), each editor's image cache and scheme handler (`PadEditorReferences`), and focus helpers.
+- `App/Document/` owns document state, persistence, naming, format conversion and the windows. `PadDocument` keeps its state in `PadDocument.swift`, with one extension file per concern: editor bridge, quick-pad lifecycle, format switching, and files. `PadDraftSettings` holds the Files settings and the formats Editor shares, for every document. `PadRecentPads` keeps the History list. `PadWindowInput` holds the keyboard and focus handling both window types share. `PadReferences` finds and reads the images and notes a document refers to, and `PadFolderAccess` keeps folder grants. `App/Editor/` owns the offline InkKit bridge (Markdown and RTF), the page's scheme handler and error rule (`PadEditorPage`), each editor's image cache and scheme handler (`PadEditorReferences`), and focus helpers.
 - `editor/` is a thin host bootstrap for `@withmarfa/inkkit`, bundled offline. [editor/BRIDGE.md](editor/BRIDGE.md) defines the bridge protocol. InkKit owns Markdown preservation, tables, clipboard conversion and optional managed images, so a shared-engine fix and its regression test belong in the InkKit repository. Tests here check the package facade.
 - The app delegate owns the lifecycle through `PadWorkspace`, which retains the quick pad and the independent file documents. Menus target the focused document; Settings configure the quick pad and shared preferences.
 - `project.yml` is the source for identity and build configuration. The generated `Pad.xcodeproj` and shared schemes are committed for Xcode Cloud; regenerate and commit them together, because CI fails if they differ.

@@ -18,7 +18,8 @@ enum PadReuse: Int, CaseIterable, Identifiable {
     }
 }
 
-/// The Files settings: draft formats, automatic saving, how long drafts last, and how new files are named.
+/// The Files settings and the formats they share with Editor: where pads save, what happens to drafts, how long
+/// drafts last, and how new files are named.
 /// The workspace shares one instance between the quick pad and every file window.
 @MainActor
 @Observable
@@ -34,8 +35,18 @@ final class PadDraftSettings {
     }
     private var defaultFormat: PadFormat
     private(set) var enabledFormats: [PadFormat]
+    /// Where saved pads go. Reset App returns it to This Mac.
+    var destination: PadSaveDestination {
+        didSet { defaults.set(destination.rawValue, forKey: Keys.destination) }
+    }
+    /// Saves the quick pad's draft into the folder when it closes.
     var saveAutomatically: Bool {
         didSet { defaults.set(saveAutomatically, forKey: Keys.saveAutomatically) }
+    }
+    /// The Drafts menu: `saveAutomatically` as a choice, so another destination can add its own.
+    var keeping: PadDraftKeeping {
+        get { saveAutomatically ? .folder : .untilCleared }
+        set { saveAutomatically = newValue == .folder }
     }
     var reusePeriod: PadReuse {
         didSet { defaults.set(reusePeriod.rawValue, forKey: Keys.reusePeriod) }
@@ -64,6 +75,7 @@ final class PadDraftSettings {
     private enum Keys {
         static let format = "pad.format"
         static let enabledFormats = "pad.enabledFormats"
+        static let destination = "pad.saveDestination"
         static let saveAutomatically = "pad.saveAutomatically"
         static let reusePeriod = "pad.reusePeriod"
         static let nameParts = "pad.nameParts"
@@ -89,6 +101,7 @@ final class PadDraftSettings {
             if initialFormat != storedDefault { defaults.set(initialFormat.rawValue, forKey: Keys.format) }
         }
         // `bool(forKey:)` also reads launch-argument overrides, which arrive as strings.
+        destination = defaults.string(forKey: Keys.destination).flatMap(PadSaveDestination.init(rawValue:)) ?? .thisMac
         saveAutomatically = defaults.bool(forKey: Keys.saveAutomatically)
         reusePeriod = (defaults.object(forKey: Keys.reusePeriod) as? Int).flatMap(PadReuse.init(rawValue:)) ?? Self.defaultReusePeriod
         explainedClearing = defaults.bool(forKey: Keys.explainedClearing)
@@ -152,6 +165,7 @@ final class PadDraftSettings {
         enabledFormats = PadFormat.allCases
         defaults.set(enabledFormats.map(\.rawValue), forKey: Keys.enabledFormats)
         format = .md
+        destination = .thisMac
         saveAutomatically = false
         reusePeriod = Self.defaultReusePeriod
         explainedClearing = false

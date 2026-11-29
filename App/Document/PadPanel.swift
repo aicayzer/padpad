@@ -321,7 +321,8 @@ struct PadView: View {
     private var editorLayout: some View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
-                let titleSpace = max(40, geometry.size.width - 240)
+                // The right side holds Aa, Share and Save, and the quick pad's History button too.
+                let titleSpace = max(40, geometry.size.width - (files.isQuickPad ? 276 : 240))
                 HStack(spacing: 6) {
                     HStack(spacing: 0) {
                         windowButton("xmark.circle.fill", label: files.isQuickPad ? "Close PadPad" : "Close file") {
@@ -385,6 +386,11 @@ struct PadView: View {
                         }
                         .background(PadShareAnchorView(anchor: shareAnchor).allowsHitTesting(false))
                         .disabled(!files.canShare)
+                        if files.isQuickPad, let workspace = files.workspace {
+                            PadHistoryMenu(items: workspace.historyItems(for: files), openTitle: "Open…") {
+                                Task { await files.openPicker(startingAt: files.folder) }
+                            }
+                        }
                     }
                     .fixedSize()
                     Button { files.save() } label: {
@@ -597,7 +603,8 @@ private struct PadFormatButtonStyle: ButtonStyle {
     }
 }
 
-private struct PadToolbarButtonStyle: ButtonStyle {
+/// The header's quiet buttons, in neutral adaptive colors.
+struct PadToolbarButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     var primary = false
     /// A primary button with nothing to do right now, such as Save when the file is up to date.

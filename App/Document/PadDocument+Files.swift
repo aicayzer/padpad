@@ -86,18 +86,20 @@ extension PadDocument {
         folder = Self.downloadsFolder
     }
 
-    func openPicker() async {
+    /// Asks for a file to open in its own window. `directory` is where the panel starts.
+    func openPicker(startingAt directory: URL? = nil) async {
         guard !isBusy else { return }
         operation = .filePanel
         defer { operation = nil }
         guard await captureLatestEditor() else { return }
-        let chosen = if let selectOpenFile { await selectOpenFile() } else { await presentOpenPanel() }
+        let chosen = if let selectOpenFile { await selectOpenFile() } else { await presentOpenPanel(directory: directory) }
         guard let chosen else { return }
         if let workspace { workspace.open(chosen) } else { openDocument(chosen) }
     }
 
-    private func presentOpenPanel() async -> URL? {
+    private func presentOpenPanel(directory: URL?) async -> URL? {
         let picker = NSOpenPanel()
+        picker.directoryURL = directory
         picker.allowedContentTypes = PadFormat.allCases.map(\.contentType)
         picker.allowsOtherFileTypes = false
         guard await present(picker, parent: dialogParent) == .OK else { return nil }
@@ -251,6 +253,7 @@ extension PadDocument {
                 try bytes.write(to: url, options: .atomic)
                 baseline = bytes
                 savedText = text
+                rememberInHistory()
                 announceFile("Saved")
             } else {
                 guard try obtainSaveFolderAccess() else { return }
@@ -268,6 +271,7 @@ extension PadDocument {
                 baseline = bytes
                 savedText = text
                 documentScope = folder.startAccessingSecurityScopedResource() ? folder : nil
+                rememberInHistory()
                 // Relative images now have a folder to resolve against.
                 markdownEditor?.refreshReferences()
                 if copyingPath || drafts.copiesPathOnSave {
@@ -284,8 +288,8 @@ extension PadDocument {
         } catch { report(error, during: namesFile ? .nameFormat : .save, observedBytes: observedBytes) }
     }
 
-    func saveAs(targetFormat: PadFormat? = nil) async {
-        guard !isBusy else { return }
+    func saveAs(targetFormat: PadFormat? = nil, continuingFromShare: Bool = false) async {
+        guard continuingFromShare || !isBusy else { return }
         operation = .filePanel
         defer { operation = nil }
         guard await captureLatestEditor() else { return }
@@ -370,6 +374,7 @@ extension PadDocument {
             if let number = suggestion.number, destination.lastPathComponent == suggestion.name {
                 drafts.advanceGeneratedNumber(after: number, on: currentDate())
             }
+            rememberInHistory()
             error = nil
             reportedReadFailure = nil
             announceFile("Saved")
@@ -393,18 +398,29 @@ extension PadDocument {
         return picker.url
     }
 
+    /// Lists the quick pad's file in History, as of now. A file window never does.
+    private func rememberInHistory(replacing previousKey: String? = nil) {
+        guard isQuickPad, let url else { return }
+        workspace?.recentPads.record(url, at: currentDate(), replacing: previousKey)
+    }
+
     func share(from anchor: NSView? = nil) {
         if synchronizeEditorThen({ self.share(from: anchor) }) { return }
         guard canShare, let view = anchor ?? panel?.contentView else { return }
+        // An empty draft has nothing to copy, so its menu leaves Save As out.
+        let offersSaveAs = url != nil || isDirty
         operation = .sharing
         do {
             let picker = NSSharingServicePicker(items: [try shareableURL()])
-            let delegate = PadSharePickerDelegate { [weak self] in
-                self?.operation = nil
-                self?.sharePicker = nil
-                self?.shareDelegate = nil
-                if self?.panel?.isKeyWindow == false { self?.lostFocus() }
-            }
+            let delegate = PadSharePickerDelegate(
+                saveAs: offersSaveAs ? { [weak self] in self?.chooseSaveAsFromShare() } : nil,
+                onDismiss: { [weak self] in
+                    // Choosing Save As has already handed the document to its panel.
+                    if self?.operation == .sharing { self?.operation = nil }
+                    self?.sharePicker = nil
+                    self?.shareDelegate = nil
+                    if self?.panel?.isKeyWindow == false { self?.lostFocus() }
+                })
             picker.delegate = delegate
             sharePicker = picker
             shareDelegate = delegate
@@ -417,6 +433,13 @@ extension PadDocument {
             operation = nil
             report(error, during: .share)
         }
+    }
+
+    /// The Share menu's first item: saves a copy anywhere on the Mac. The document stays busy from this moment, so
+    /// the menu closing cannot count as the quick pad losing focus before the panel opens.
+    func chooseSaveAsFromShare() {
+        operation = .filePanel
+        Task { await saveAs(continuingFromShare: true) }
     }
 
     /// The file to share: the saved file when it is up to date, otherwise a copy of the current text. An empty
@@ -530,6 +553,7 @@ extension PadDocument {
                     let bytes = try Data(contentsOf: source)
                     observedBytes = bytes
                     guard bytes == baseline else { throw PadError.changed }
+                    let previousKey = PadRecentPads.key(for: source)
                     // Exclusive rename prevents an existing destination from being replaced, including races.
                     let result = source.withUnsafeFileSystemRepresentation { sourcePath in
                         destination.withUnsafeFileSystemRepresentation { destinationPath in
@@ -548,6 +572,7 @@ extension PadDocument {
                         documentScope?.stopAccessingSecurityScopedResource()
                         documentScope = nil
                     }
+                    rememberInHistory(replacing: previousKey)
                 }
             } else {
                 let destination = folder.appending(path: name)
@@ -649,9 +674,18 @@ extension PadDocument {
 
 final class PadSharePickerDelegate: NSObject, NSSharingServicePickerDelegate {
     let onDismiss: () -> Void
+    private let saveAs: (() -> Void)?
 
-    init(onDismiss: @escaping () -> Void) {
+    init(saveAs: (() -> Void)?, onDismiss: @escaping () -> Void) {
+        self.saveAs = saveAs
         self.onDismiss = onDismiss
+    }
+
+    func sharingServicePicker(_ picker: NSSharingServicePicker, sharingServicesForItems items: [Any],
+                              proposedSharingServices proposed: [NSSharingService]) -> [NSSharingService] {
+        guard let saveAs else { return proposed }
+        let image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil) ?? NSImage()
+        return [NSSharingService(title: "Save As…", image: image, alternateImage: nil, handler: saveAs)] + proposed
     }
 
     func sharingServicePicker(_ picker: NSSharingServicePicker, didChoose service: NSSharingService?) {

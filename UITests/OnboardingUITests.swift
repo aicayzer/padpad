@@ -203,9 +203,11 @@ final class OnboardingUITests: PadUITestCase {
         let size = settings.frame.size
         XCTAssertGreaterThan(size.height, 0)
         XCTAssertGreaterThanOrEqual(size.height, 520)
-        attach(settings.screenshot(), name: "Compact General settings with the bottom icon control visible")
-
-        selectTab("Editor", in: settings)
+        attach(settings.screenshot(), name: "General settings with the Appearance controls visible")
+        let snap = element("snapQuickPad", in: settings)
+        for _ in 0..<3 where !snap.isHittable {
+            settings.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -200)
+        }
         expectHittable(element("quickPadSizeOptions", in: settings))
         expectHittable(element("fileWindowSizeOptions", in: settings))
         element("fileWindowSizeOptions", in: settings).click()
@@ -213,13 +215,25 @@ final class OnboardingUITests: PadUITestCase {
                        "Use Current Size requires an open file window")
         XCTAssertTrue(app.menuItems["Restore Default"].firstMatch.isEnabled)
         app.typeKey(.escape, modifierFlags: [])
+        expectHittable(element("keepQuickPadOnTop", in: settings))
+        expectHittable(snap)
+        expectSize(size, of: settings)
+        attach(settings.screenshot(), name: "General settings keep the Windows controls reachable")
+
+        selectTab("Editor", in: settings)
         let readingWidth = element("limitTextWidth", in: settings)
         for _ in 0..<3 where !readingWidth.isHittable {
             settings.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -200)
         }
         expectHittable(readingWidth)
+        let formats = element("enabledFormats", in: settings)
+        for _ in 0..<3 where !formats.isHittable {
+            settings.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -200)
+        }
+        expectHittable(formats)
+        expectHittable(element("showFormatToggle", in: settings))
         expectSize(size, of: settings)
-        attach(settings.screenshot(), name: "Editor settings keep sizing and text width controls reachable")
+        attach(settings.screenshot(), name: "Editor settings keep text width and format controls reachable")
 
         selectTab("Files", in: settings)
         let filename = element("File name", in: settings)
@@ -255,6 +269,7 @@ final class OnboardingUITests: PadUITestCase {
         attach(settings.screenshot(), name: "Compact About settings with Reset App reachable")
 
         selectTab("General", in: settings)
+        settings.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: 600)
         expectHittable(settings.popUpButtons["menuBarIcon"].firstMatch)
         expectSize(size, of: settings)
 

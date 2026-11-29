@@ -167,7 +167,7 @@ final class PadWorkspace {
                 return
             }
         }
-        // Signing out removes the copy and its unsent changes, so the person decides first. Cancelling stops the reset.
+        // Signing out removes the copy and its unsent changes, so the person decides first. Canceling stops the reset.
         switch await marfa.reset(confirming: { [quickPad] pads in await quickPad.confirm(.signOutUnsent(pads: pads)) }) {
         case .signedOut: break
         case .kept: return

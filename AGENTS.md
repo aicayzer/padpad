@@ -77,7 +77,7 @@ Scratch text is intentionally temporary, because the quick pad is a scratch surf
 ### Onboarding and reset
 
 - Onboarding appears on the first intentional opening of an empty draft, never on background launch or file opening. Next opens shortcut practice. Done stays disabled until the configured global shortcut succeeds, Return performs the enabled primary action, and arrow keys move between the two pages without completing practice. Skip stays available without a configured shortcut. Replay preserves the current document.
-- Reset App resets preferences, shortcuts, History and onboarding without deleting writing or saved files. It signs out of Marfa first and restores the Marfa settings; if Marfa holds changes it hasn't sent, the person confirms, and cancelling stops the reset. Capture every live editor before reset or termination.
+- Reset App resets preferences, shortcuts, History and onboarding without deleting writing or saved files. It signs out of Marfa first and restores the Marfa settings; if Marfa holds changes it hasn't sent, the person confirms, and canceling stops the reset. Capture every live editor before reset or termination.
 
 ### Settings
 

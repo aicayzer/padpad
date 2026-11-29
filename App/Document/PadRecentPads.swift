@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// The files the quick pad saved or opened, newest first, for the History menu.
+/// The files the quick pad saved, newest first, for the History menu.
 /// Each file is an app-scoped security bookmark, so it still opens after a relaunch. Reset App forgets them.
 @MainActor
 @Observable
@@ -9,8 +9,15 @@ final class PadRecentPads {
     struct Entry: Identifiable, Equatable {
         let url: URL
         let date: Date
+        let id: String
         fileprivate let bookmark: Data?
-        var id: String { PadRecentPads.key(for: url) }
+
+        fileprivate init(url: URL, date: Date, bookmark: Data?) {
+            self.url = url
+            self.date = date
+            self.bookmark = bookmark
+            id = PadRecentPads.key(for: url)
+        }
     }
 
     static let storageKey = "pad.recentPads"
@@ -19,38 +26,56 @@ final class PadRecentPads {
     private(set) var entries: [Entry] = []
     @ObservationIgnored private let defaults: UserDefaults
 
+    /// Looks each file up once, at launch. A file on a volume that is not connected stays listed.
     init(defaults: UserDefaults) {
         self.defaults = defaults
         let stored = defaults.array(forKey: Self.storageKey) as? [[String: Any]] ?? []
         var seen = Set<String>()
+        var refreshed = false
         for record in stored {
             guard let data = record["bookmark"] as? Data, let date = record["date"] as? Date else { continue }
             var stale = false
-            guard let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil,
-                                     bookmarkDataIsStale: &stale), Self.exists(url),
-                  seen.insert(Self.key(for: url)).inserted else { continue }
-            let refreshed = stale ? try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil,
-                                                          relativeTo: nil) : nil
-            entries.append(Entry(url: url, date: date, bookmark: refreshed ?? data))
+            var bookmark = data
+            let url: URL
+            if let resolved = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutMounting],
+                                       relativeTo: nil, bookmarkDataIsStale: &stale) {
+                url = resolved
+                let accessing = resolved.startAccessingSecurityScopedResource()
+                defer { if accessing { resolved.stopAccessingSecurityScopedResource() } }
+                if stale, accessing,
+                   let fresh = try? resolved.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil,
+                                                          relativeTo: nil) {
+                    bookmark = fresh
+                    refreshed = true
+                }
+            } else if let path = record["path"] as? String {
+                // The bookmark cannot be read now, as when its volume is not connected.
+                url = URL(filePath: path)
+            } else {
+                continue
+            }
+            guard !Self.isMissing(url), seen.insert(Self.key(for: url)).inserted else { continue }
+            entries.append(Entry(url: url, date: date, bookmark: bookmark))
         }
         entries = Array(entries.sorted { $0.date > $1.date }.prefix(Self.limit))
-        if entries.count != stored.count { persist() }
+        if refreshed || entries.count != stored.count { persist() }
     }
 
-    /// Puts `url` first, as saved or opened at `date`, and forgets files that are gone.
-    func record(_ url: URL, at date: Date = .now) {
+    /// Puts `url` first, as saved at `date`, in place of the entry with the `previousKey` of a file it was renamed
+    /// from. It looks at no other file: a save stays quick.
+    func record(_ url: URL, at date: Date = .now, replacing previousKey: String? = nil) {
         let file = url.standardizedFileURL
         let bookmark = try? file.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
         let entry = Entry(url: file, date: date, bookmark: bookmark)
-        entries.removeAll { $0.id == entry.id || !Self.exists($0.url) }
+        entries.removeAll { $0.id == entry.id || $0.id == previousKey }
         entries.insert(entry, at: 0)
         if entries.count > Self.limit { entries.removeLast(entries.count - Self.limit) }
         persist()
     }
 
-    /// Drops the files that no longer exist.
+    /// Drops the files that were deleted. A file on a volume that is not connected stays.
     func prune() {
-        let kept = entries.filter { Self.exists($0.url) }
+        let kept = entries.filter { !Self.isMissing($0.url) }
         guard kept.count != entries.count else { return }
         entries = kept
         persist()
@@ -63,7 +88,7 @@ final class PadRecentPads {
 
     private func persist() {
         let records = entries.compactMap { entry in
-            entry.bookmark.map { ["bookmark": $0, "date": entry.date] as [String: Any] }
+            entry.bookmark.map { ["bookmark": $0, "date": entry.date, "path": entry.url.path] as [String: Any] }
         }
         if records.isEmpty { defaults.removeObject(forKey: Self.storageKey) }
         else { defaults.set(records, forKey: Self.storageKey) }
@@ -74,10 +99,15 @@ final class PadRecentPads {
         url.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    private static func exists(_ url: URL) -> Bool {
+    /// True when the file is gone from a volume that is connected.
+    private static func isMissing(_ url: URL) -> Bool {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        return FileManager.default.fileExists(atPath: url.path)
+        let manager = FileManager.default
+        if manager.fileExists(atPath: url.path) { return false }
+        let parts = url.standardizedFileURL.pathComponents
+        guard parts.count > 2, parts[1] == "Volumes" else { return true }
+        return manager.fileExists(atPath: "/Volumes/" + parts[2])
     }
 }
 
@@ -129,7 +159,7 @@ enum PadHistory {
 }
 
 extension PadWorkspace {
-    /// The pads History lists for `document`: the files the quick pad saved or opened.
+    /// The pads History lists for `document`: the files the quick pad saved.
     func historyItems(for document: PadDocument) -> [PadHistoryItem] {
         let current = document.url.map(PadRecentPads.key(for:))
         return recentPads.entries.map { entry in

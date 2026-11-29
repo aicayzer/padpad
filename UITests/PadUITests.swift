@@ -281,6 +281,12 @@ final class PadUITests: PadUITestCase {
         let picker = app.popovers["ShareSheet.Popover"]
         XCTAssertTrue(picker.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertGreaterThan(picker.frame.width, 0)
+        let entries = [XCUIElement.ElementType.button, .menuItem, .staticText, .cell].flatMap {
+            picker.descendants(matching: $0).allElementsBoundByIndex
+        }
+        .filter { !$0.label.isEmpty && $0.frame.width > 0 }
+        .sorted { $0.frame.minY < $1.frame.minY }
+        XCTAssertEqual(entries.first?.label, "Save As…", "Save As… leads the Share menu: \(app.debugDescription)")
         let sharingState = XCTAttachment(string: app.debugDescription)
         sharingState.name = "Native sharing picker accessibility state"
         sharingState.lifetime = .deleteOnSuccess

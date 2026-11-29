@@ -10,7 +10,7 @@ final class PadWorkspace {
     let settings: AppSettings
     /// Folders the person let PadPad read, for images and linked notes. Shared by every document.
     let folderAccess: PadFolderAccess
-    /// The files the quick pad saved or opened, for History.
+    /// The files the quick pad saved, for History.
     let recentPads: PadRecentPads
     private(set) var documents: [PadDocument] = []
     private var focusedDocument: PadDocument

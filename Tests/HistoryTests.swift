@@ -55,7 +55,7 @@ import Testing
         #expect(fixture.recent.entries.last?.url.lastPathComponent == "pad-5.md")
     }
 
-    @Test func missingFilesDropOutWhenPrunedAndWhenRecording() throws {
+    @Test func missingFilesDropOutWhenPrunedButRecordingLooksAtNoOtherFile() throws {
         let fixture = try HistoryFixture()
         defer { fixture.cleanUp() }
         let kept = try fixture.file("kept.md")
@@ -64,13 +64,49 @@ import Testing
         fixture.recent.record(kept, at: now())
         fixture.recent.record(gone, at: now().addingTimeInterval(1))
         try FileManager.default.removeItem(at: gone)
+        fixture.recent.record(later, at: now().addingTimeInterval(2))
+        #expect(fixture.recent.entries.map(\.url.lastPathComponent) == ["later.md", "gone.md", "kept.md"])
         fixture.recent.prune()
-        #expect(fixture.recent.entries.map(\.url.lastPathComponent) == ["kept.md"])
-        let removedAfter = try fixture.file("removed-after.md")
-        fixture.recent.record(removedAfter, at: now().addingTimeInterval(2))
-        try FileManager.default.removeItem(at: removedAfter)
-        fixture.recent.record(later, at: now().addingTimeInterval(3))
         #expect(fixture.recent.entries.map(\.url.lastPathComponent) == ["later.md", "kept.md"])
+    }
+
+    @Test func entriesKeepTheirIdentifierWhateverTheMenuDoes() throws {
+        let fixture = try HistoryFixture()
+        defer { fixture.cleanUp() }
+        let file = try fixture.file("stable.md")
+        fixture.recent.record(file)
+        let entry = try #require(fixture.recent.entries.first)
+        #expect(entry.id == PadRecentPads.key(for: file))
+    }
+
+    @Test func filesOnAVolumeThatIsNotConnectedStayListed() throws {
+        let fixture = try HistoryFixture()
+        defer { fixture.cleanUp() }
+        let disconnected = "/Volumes/PadPad-test-\(UUID().uuidString)/away.md"
+        let present = try fixture.file("present.md")
+        fixture.recent.record(present, at: now())
+        // A record whose bookmark cannot be resolved, as one on a volume that is not connected.
+        let unreadable: [String: Any] = ["bookmark": Data("not a bookmark".utf8), "date": now().addingTimeInterval(5),
+                                         "path": disconnected]
+        let stored = try #require(fixture.defaults.array(forKey: PadRecentPads.storageKey) as? [[String: Any]])
+        fixture.defaults.set(stored + [unreadable], forKey: PadRecentPads.storageKey)
+        let relaunched = PadRecentPads(defaults: fixture.defaults)
+        #expect(relaunched.entries.map(\.url.lastPathComponent) == ["away.md", "present.md"])
+        #expect(relaunched.entries.first?.url.path == disconnected)
+        relaunched.record(try fixture.file("later.md"), at: now().addingTimeInterval(10))
+        #expect(relaunched.entries.map(\.url.lastPathComponent) == ["later.md", "away.md", "present.md"])
+        relaunched.prune()
+        #expect(relaunched.entries.count == 3)
+        #expect(PadRecentPads(defaults: fixture.defaults).entries.count == 3)
+    }
+
+    @Test func unreadableRecordsOnAConnectedVolumeDropOut() throws {
+        let fixture = try HistoryFixture()
+        defer { fixture.cleanUp() }
+        let missing = fixture.root.appending(path: "never-existed.md").path
+        fixture.defaults.set([["bookmark": Data("not a bookmark".utf8), "date": now(), "path": missing] as [String: Any]],
+                             forKey: PadRecentPads.storageKey)
+        #expect(PadRecentPads(defaults: fixture.defaults).entries.isEmpty)
     }
 
     @Test func historySurvivesARelaunchAndDropsFilesDeletedMeanwhile() throws {
@@ -151,23 +187,14 @@ import Testing
         #expect(items[0].isCurrent)
     }
 
-    @Test func openingAFileIntoTheQuickPadRecordsItButAFileWindowDoesNot() throws {
+    @Test func savingFromAFileWindowNeverReachesTheQuickPadsHistory() throws {
         let fixture = try HistoryFixture()
         defer { fixture.cleanUp() }
-        let pad = fixture.workspace.quickPad
-        let windowFile = try fixture.file("window.md", text: "# Window")
-        fixture.workspace.open(windowFile)
-        #expect(fixture.workspace.documents.count == 1)
-        #expect(fixture.workspace.recentPads.entries.isEmpty)
-        let padFile = try fixture.file("pad.md", text: "# Pad")
-        #expect(pad.openDocument(padFile))
-        #expect(pad.url?.lastPathComponent == "pad.md")
-        #expect(fixture.workspace.recentPads.entries.map(\.url.lastPathComponent) == ["pad.md"])
-        // Saving from a file window never reaches the quick pad's history.
+        fixture.workspace.open(try fixture.file("window.md", text: "# Window"))
         let document = try #require(fixture.workspace.documents.first)
         document.text = "# Window edited"
         document.save()
-        #expect(fixture.workspace.recentPads.entries.map(\.url.lastPathComponent) == ["pad.md"])
+        #expect(fixture.workspace.recentPads.entries.isEmpty)
     }
 
     @Test func choosingARecentPadOpensItInItsOwnWindowAndLeavesTheQuickPadAlone() throws {

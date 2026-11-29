@@ -153,7 +153,6 @@ extension PadDocument {
             error = nil
             reportedReadFailure = nil
             notice = nil
-            rememberInHistory()
             panel?.prepareReading()
             reloadEditor()
             show()
@@ -289,8 +288,8 @@ extension PadDocument {
         } catch { report(error, during: namesFile ? .nameFormat : .save, observedBytes: observedBytes) }
     }
 
-    func saveAs(targetFormat: PadFormat? = nil) async {
-        guard !isBusy else { return }
+    func saveAs(targetFormat: PadFormat? = nil, continuingFromShare: Bool = false) async {
+        guard continuingFromShare || !isBusy else { return }
         operation = .filePanel
         defer { operation = nil }
         guard await captureLatestEditor() else { return }
@@ -400,9 +399,9 @@ extension PadDocument {
     }
 
     /// Lists the quick pad's file in History, as of now. A file window never does.
-    private func rememberInHistory() {
+    private func rememberInHistory(replacing previousKey: String? = nil) {
         guard isQuickPad, let url else { return }
-        workspace?.recentPads.record(url, at: currentDate())
+        workspace?.recentPads.record(url, at: currentDate(), replacing: previousKey)
     }
 
     func share(from anchor: NSView? = nil) {
@@ -436,10 +435,11 @@ extension PadDocument {
         }
     }
 
-    /// The Share menu's first item: saves a copy anywhere on the Mac.
-    private func chooseSaveAsFromShare() {
-        if operation == .sharing { operation = nil }
-        Task { await saveAs() }
+    /// The Share menu's first item: saves a copy anywhere on the Mac. The document stays busy from this moment, so
+    /// the menu closing cannot count as the quick pad losing focus before the panel opens.
+    func chooseSaveAsFromShare() {
+        operation = .filePanel
+        Task { await saveAs(continuingFromShare: true) }
     }
 
     /// The file to share: the saved file when it is up to date, otherwise a copy of the current text. An empty
@@ -553,6 +553,7 @@ extension PadDocument {
                     let bytes = try Data(contentsOf: source)
                     observedBytes = bytes
                     guard bytes == baseline else { throw PadError.changed }
+                    let previousKey = PadRecentPads.key(for: source)
                     // Exclusive rename prevents an existing destination from being replaced, including races.
                     let result = source.withUnsafeFileSystemRepresentation { sourcePath in
                         destination.withUnsafeFileSystemRepresentation { destinationPath in
@@ -571,7 +572,7 @@ extension PadDocument {
                         documentScope?.stopAccessingSecurityScopedResource()
                         documentScope = nil
                     }
-                    rememberInHistory()
+                    rememberInHistory(replacing: previousKey)
                 }
             } else {
                 let destination = folder.appending(path: name)

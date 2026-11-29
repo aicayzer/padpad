@@ -696,7 +696,7 @@ import Testing
 
 @MainActor
 @Suite struct MarfaConflictTests {
-    @Test func anAnswerDuringASendsReadStopsTheSendToTheOriginal() async throws {
+    @Test func anAnswerDuringASendsReadSendsTheTextToMarfasCopyInstead() async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
@@ -716,15 +716,22 @@ import Testing
         }
         pad.text = "edit 2"
         fixture.pause.fire()
-        _ = await pad.marfaSending?.value
+        await fixture.idle()
+        // The send to the original stopped; the pad read Marfa's copy and sends its text there.
         #expect(fixture.updates(on: id).count == 1)
-        #expect(fixture.updates(on: copy).isEmpty)
         #expect(pad.marfaLink?.itemID == copy)
-        #expect(pad.marfaLink?.awaitingCopy == true)
+        #expect(pad.marfaLink?.awaitingCopy == false)
         #expect(pad.isDirty)
+        #expect(fixture.pause.isWaiting)
+        fixture.fake.verdict = { _ in .accepted }
+        fixture.pause.fire()
+        await fixture.idle()
+        try await fixture.drain()
+        #expect(try await fixture.fake.copy.items.get(copy)?.body == "edit 2")
+        #expect(!pad.isDirty)
     }
 
-    @Test func anAnswerDuringAReconcileLeavesThePadAwaitingMarfasCopy() async throws {
+    @Test func anAnswerDuringAReconcileMovesThePadToMarfasCopy() async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
@@ -742,9 +749,11 @@ import Testing
             try await waitUntil("the pad to follow Marfa's copy") { pad.marfaLink?.itemID == copy }
         }
         _ = await pad.reconcileWithMarfa()?.value
+        await fixture.idle()
         #expect(pad.marfaLink?.itemID == copy)
-        #expect(pad.marfaLink?.awaitingCopy == true)
-        #expect(pad.marfaLink?.typedOn == 0)
+        #expect(pad.marfaLink?.awaitingCopy == false)
+        #expect(pad.text == "edit 1")
+        #expect(!pad.isDirty)
     }
 
     @Test func aSecondConflictOnTheOriginalMovesThePadToTheNewerCopy() async throws {
@@ -769,9 +778,68 @@ import Testing
         }
         try await fixture.drain()
         try await waitUntil("both answers to reach the pad") { queued.allSatisfy { fixture.answers.contains($0.id) } }
+        await fixture.idle()
         #expect(pad.marfaLink?.itemID == second)
-        #expect(pad.marfaLink?.awaitingCopy == true)
+        #expect(pad.marfaLink?.awaitingCopy == false)
+        #expect(!pad.isDirty)
         #expect(pad.error == PadDocument.keptBoth)
+    }
+
+    /// The reviewer's case: the server answered the pad's write with a conflict and took another device's change,
+    /// but the pad hears the answers late. It follows the copy from the queue, never the other device's text.
+    @Test func aConflictNotYetHeardIsFollowedInsteadOfAnotherDevicesText() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let copy = try await fixture.serverItem("edit 1")
+        let id = try await fixture.createSent("mine")
+        fixture.fake.verdict = { $0.kind == .updateItem ? nil : .accepted }
+        pad.text = "edit 1"
+        fixture.pause.fire()
+        await fixture.idle()
+        let mine = try #require(fixture.updates(on: id).last)
+        fixture.gate.holding = true
+        fixture.fake.verdict = { $0.id == mine.id ? .conflicted(siblingId: copy, fields: ["body"]) : .accepted }
+        try await fixture.editElsewhere(id, body: "theirs")
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "theirs")
+        _ = await pad.reconcileWithMarfa()?.value
+        await fixture.idle()
+        #expect(pad.text == "edit 1")
+        #expect(!pad.isDirty)
+        #expect(pad.marfaLink?.itemID == copy)
+        #expect(pad.marfaLink?.awaitingCopy == false)
+        #expect(pad.error == PadDocument.keptBoth)
+        #expect(fixture.updates(on: copy).isEmpty)
+        #expect(try await fixture.fake.copy.items.get(copy)?.body == "edit 1")
+        // Hearing the answers now changes nothing: each is acted on once.
+        try await fixture.releaseAnswers()
+        await fixture.idle()
+        #expect(pad.text == "edit 1")
+        #expect(pad.marfaLink?.itemID == copy)
+        #expect(!fixture.pause.isWaiting)
+        #expect(fixture.updates(on: copy).isEmpty)
+        try await waitUntil("the copy to forget the handled write") {
+            try await !fixture.queued().contains { $0.id == mine.id }
+        }
+    }
+
+    @Test func aPadDoesNotReloadAnotherDevicesTextWhileItsOwnWriteIsUnanswered() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("mine")
+        fixture.fake.verdict = { $0.kind == .updateItem ? nil : .accepted }
+        pad.text = "edit 1"
+        fixture.pause.fire()
+        await fixture.idle()
+        let mine = try #require(fixture.updates(on: id).last)
+        fixture.fake.verdict = { $0.id == mine.id ? nil : .accepted }
+        try await fixture.editElsewhere(id, body: "theirs")
+        _ = await pad.reconcileWithMarfa()?.value
+        await fixture.idle()
+        #expect(pad.text == "edit 1")
+        #expect(!pad.isDirty)
+        #expect(pad.marfaLink?.itemID == id)
     }
 
     @Test func adoptingMarfasCopySendsTheTextTypedSince() async throws {
@@ -920,6 +988,8 @@ import Testing
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("mine")
+        // The pad reads the change only in the reconcile below.
+        fixture.gate.holding = true
         try await fixture.editElsewhere(id, body: "theirs")
         fixture.reads.before = { read in
             guard read == id else { return }

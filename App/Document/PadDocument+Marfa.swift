@@ -293,6 +293,11 @@ extension PadDocument {
                 link.itemID = write.itemId
                 link.typedOn = 0
                 link.tier = itemTier
+                // A drain may answer the create before the pad knew its item, so the pad reads the queue once it does.
+                _ = enqueueMarfa { document in
+                    if link === document.marfaLink { _ = await document.settleQueue(of: link, in: copy, through: marfa) }
+                    return true
+                }
             }
             link.sent = snapshot
             marfa.drainSoon()
@@ -370,8 +375,13 @@ extension PadDocument {
         if let tier = row.tier { link.tier = tier }
     }
 
+    /// The pad decides from the queue as it is now, never from which notice arrived first: it acts on answers it hasn't
+    /// yet, which can move it to a copy a conflict made, and reloads another device's text only while none of its own
+    /// writes is unanswered.
     private func reconcile(_ link: PadMarfaLink, through marfa: PadMarfaLibrary) async -> Bool {
-        guard let id = link.itemID, !link.deletedElsewhere, let copy = await marfa.workingCopy() else { return true }
+        guard !link.deletedElsewhere, let copy = await marfa.workingCopy() else { return true }
+        let ownWritesPending = await settleQueue(of: link, in: copy, through: marfa)
+        guard link === marfaLink, keepsInMarfa, let id = link.itemID, !link.deletedElsewhere else { return true }
         let row: Item?
         do {
             row = try await marfa.item(id, in: copy)
@@ -390,7 +400,7 @@ extension PadDocument {
             if isDirty { scheduleMarfaSend() }
             return true
         }
-        guard let sent = link.sent, let body = row.body, body != sent.body else { return true }
+        guard !ownWritesPending, let sent = link.sent, let body = row.body, body != sent.body else { return true }
         // Another device changed the text. A pad with unsent text sends it as read on the version it showed.
         guard text == sent.body, !isBusy else { return true }
         if isVisible {

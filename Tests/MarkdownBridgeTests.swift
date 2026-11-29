@@ -998,7 +998,8 @@ struct MarkdownBridgeTests {
             started = true
             return try await editor.clipboardSnapshot()
         }
-        try await waitUntil("the export to start") { started }
+        // Yield rather than wait: the document must be replaced while the export is still in flight.
+        while !started { await Task.yield() }
         editor.load("Replacement", documentID: UUID())
         do {
             _ = try await pending.value

@@ -287,6 +287,47 @@ import Testing
         #expect(try await fixture.queued().contains { $0.id == create.id } == false)
     }
 
+    /// Queues an edit to `id` as another of PadPad's pads would have, which Marfa refuses.
+    private func refusedEdit(_ id: String, _ body: String, in fixture: MarfaFixture) async throws -> QueuedWrite {
+        fixture.fake.verdict = { _ in Self.refused }
+        let held = try #require(try await fixture.fake.copy.items.get(id))
+        return try await fixture.fake.copy.items.updateAsRead(id, Edit(properties: ["body": .string(body)],
+                                                                       baseVersion: held.version))
+    }
+
+    /// A draft whose first write to disk failed shows some of an item's writes; a later look finds more of them.
+    @Test(arguments: [false, true])
+    func aLaterLookWithMoreWritesForAnOpenDraftShowsAllOfTheirText(_ edited: Bool) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let id = try await fixture.serverItem("base")
+        try breakRecoveredDrafts(in: fixture)
+        _ = try await refusedEdit(id, "first", in: fixture)
+        _ = try await refusedEdit(id, "first and second", in: fixture)
+        try await fixture.drain()
+        try await waitUntil("the text to open as a draft") { fixture.recovered.count == 1 }
+        await fixture.library.recoveriesFinished()
+        let draft = try #require(fixture.recovered.first)
+        #expect(draft.text == "first and second")
+        if edited { draft.text = "first and second, edited" }
+        let third = try await refusedEdit(id, "first, second and third", in: fixture)
+        try await fixture.drain()
+        try FileManager.default.removeItem(at: fixture.workspace.recoveredDrafts.folder)
+        fixture.library.recoverSoon()
+        await fixture.library.recoveriesFinished()
+        #expect(try await fixture.queued().contains { $0.id == third.id } == false)
+        // What the open draft shows stays as it is, since the person may be editing it, and the rest opens in a draft
+        // of its own. Both are kept on disk before any of the writes leave the queue.
+        let shown = edited ? "first and second, edited" : "first and second"
+        #expect(fixture.recovered.map(\.text) == [shown, "first, second and third"])
+        #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == ["first and second", "first, second and third"])
+        // Deciding the first draft never deletes the only copy of the third write's text.
+        draft.resolveUnsavedChanges = { .discard }
+        await draft.closeFileWindow()
+        #expect(fixture.recovered.map(\.text) == ["first, second and third"])
+        #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == ["first, second and third"])
+    }
+
     @Test func discardingADraftOpenedAtLaunchBeforeAnyLookLetsItsWritesGo() async throws {
         let first = try await MarfaFixture(destination: .feed)
         defer { first.cleanUp() }

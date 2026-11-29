@@ -309,6 +309,25 @@ import Testing
         #expect(try await third.queued().contains { $0.id == create.id } == false)
     }
 
+    @Test(arguments: [false, true])
+    func aRecoveredDraftThePersonEmptiedGoesWhenItCloses(_ quitting: Bool) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        _ = try await recoverRefused("emptied", in: fixture)
+        let draft = try #require(fixture.recovered.first)
+        draft.text = ""
+        if quitting {
+            #expect(await fixture.workspace.prepareToTerminate())
+        } else {
+            await draft.closeFileWindow()
+            #expect(fixture.recovered.isEmpty)
+        }
+        #expect(fixture.workspace.recoveredDrafts.all().isEmpty)
+        let relaunched = try await MarfaFixture(destination: .feed, relaunching: fixture)
+        await relaunched.library.recoveriesFinished()
+        #expect(relaunched.recovered.isEmpty)
+    }
+
     @Test func aDraftMarfaDidNotTakeIsKeptOnDiskAndOpensAgainAtLaunch() async throws {
         let first = try await MarfaFixture(destination: .feed)
         defer { first.cleanUp() }

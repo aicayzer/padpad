@@ -4,7 +4,7 @@ import Foundation
 struct PadRecoveredDraft: Codable, Equatable, Sendable {
     /// The first of the writes whose text it holds, so showing the same writes again finds the same draft.
     let id: String
-    /// Every write whose text it holds, which leave the queue once the person saves or discards it.
+    /// Every write whose text it holds, which leave the queue once the person saves, discards or empties it.
     let writes: [String]
     /// The title the writes carried, which names the draft when it isn't the text's first line.
     let title: String?

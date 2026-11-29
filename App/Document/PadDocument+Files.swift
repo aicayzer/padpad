@@ -476,7 +476,10 @@ extension PadDocument {
     }
 
     func finishCurrent(retainingDocument: Bool = false) -> Bool {
-        guard isDirty else { return true }
+        guard isDirty else {
+            forgetEmptiedRecoveredDraft()
+            return true
+        }
         // Hiding a draft kept in Marfa queues its text. Other transitions flush first, so a draft still dirty here
         // didn't reach the copy and gets the usual decision.
         if keepsInMarfa, retainingDocument {
@@ -504,6 +507,12 @@ extension PadDocument {
             resetDocument()
         }
         return true
+    }
+
+    /// A draft opened with text Marfa didn't take that the person emptied closes without asking, so emptying it was
+    /// their decision.
+    private func forgetEmptiedRecoveredDraft() {
+        if text.isEmpty { forgetRecoveredDraft() }
     }
 
     func canTerminate() -> Bool {
@@ -546,6 +555,8 @@ extension PadDocument {
                 text = savedText
                 forgetRecoveredDraft()
             }
+        } else {
+            forgetEmptiedRecoveredDraft()
         }
         isActive = false
         markdownEditor?.allowsFocus = false

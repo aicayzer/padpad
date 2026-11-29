@@ -74,10 +74,26 @@ Workflow `CI` runs on pull requests, not on pushes to `main`. A superseded run i
 
 | Lane | Runs when | What it does |
 | --- | --- | --- |
-| Changes | Always | `scripts/ci-scope.mjs` lists the changed paths and picks the lanes below. Prose, `Design/`, `marfa/` and repository metadata run none. |
+| Changes | Always | `scripts/ci-scope.mjs` lists the changed paths and picks the lanes below. A path no rule names runs every lane, and so does a change to the workflow or the script. |
 | Editor | `editor/` changed | Typecheck, test and build the editor on Linux. |
-| App | Anything that can change the app | Release tag rules, generated-project check, the Native plan with window suites, and a Release build. |
+| Scripts | `scripts/`, `ci_scripts/` or `project.yml` changed | Syntax of the release and signing scripts, and the release tag rules, on Linux. |
+| App | Anything that can change the app or the unit tests | Generated-project check, the Native plan with window suites, and a Release build. |
 | ui (UIEditor), ui (UIShell), ui (UISettings) | Anything that can change what the UI tests drive, and the pull request is not a draft | One job per plan, in parallel. |
+
+What each kind of change runs:
+
+| Change | Lanes |
+| --- | --- |
+| Prose, `Design/`, `marfa/`, repository metadata | None |
+| `Tests/` (unit tests, helpers, fixtures), `TestPlans/Native.xctestplan` | App |
+| A new or removed unit test file, with its lines in the generated project | App |
+| `scripts/`, `ci_scripts/` | Scripts |
+| `editor/` tests (`*.test.ts`, `editor/test/`, `vitest.config.ts`) | Editor |
+| `UITests/`, the UI test plans, the app, the other editor files, `Config/`, `project.yml` | Every lane the change reaches, including UI |
+
+The UI lanes skip a change only when it cannot reach the app or the UI test bundle. The fixtures that `project.yml` lists for `PadUITests` count as UI files, a generated-project change counts as unit-test-only only when every changed line names a unit test file, and `project.yml` always runs the UI lanes. When a rule is in doubt, extend `scripts/ci-scope.test.mjs` and let the change run.
+
+When the editor or the generated-project check fails on a pull request, it cancels the run, so the macOS lanes stop and **CI result** goes red.
 
 A failing lane uploads its logs and `.xcresult` bundles for seven days. Passing runs upload nothing.
 

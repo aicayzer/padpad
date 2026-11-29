@@ -172,25 +172,17 @@ final class PadMarfaLibrary {
     struct Unsent: Sendable {
         /// The pads the writes change.
         let pads: Int
-        /// The writes whose text removing the store would lose.
+        /// The writes removing the store would lose that matter.
         let writes: Int
         let remove: @Sendable () async throws -> Void
 
-        /// The writes whose text removing the store would lose. A write whose text PadPad showed elsewhere and that
-        /// Marfa answered without taking never goes again by itself, and neither does an unanswered one of PadPad's
-        /// shown with it behind it on the same item, so they cost nothing. A closed store gives a verdict without its
-        /// reason, so a shown write blocked only until a sign-in counts as stuck too; its text is shown elsewhere, so
-        /// losing it costs nothing either.
+        /// The writes removing the store would lose that matter: every write whose text PadPad hasn't shown elsewhere,
+        /// and every shown write still unanswered, which may yet change its item. A closed store doesn't say what a
+        /// write depends on, so a shown write counts even behind a write that never goes. A shown write Marfa answered
+        /// without taking never goes again by itself, so it costs nothing; a closed store gives a verdict without its
+        /// reason, so that includes one blocked only until a sign-in.
         static func losing(_ writes: [UnsentWrite], settled: Set<String>) -> [UnsentWrite] {
-            var stuckItems = Set<String>()
-            return writes.filter { write in
-                guard settled.contains(write.id) else { return true }
-                if write.verdict != nil {
-                    if let item = write.itemId { stuckItems.insert(item) }
-                    return false
-                }
-                return write.itemId.map { !stuckItems.contains($0) } ?? true
-            }
+            writes.filter { !settled.contains($0.id) || $0.verdict == nil }
         }
 
         /// The pads `writes` change.

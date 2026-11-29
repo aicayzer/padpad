@@ -478,7 +478,9 @@ import Testing
         #expect(asked == nil)
     }
 
-    @Test func aSettledWriteThatNeverGoesAgainCostsNothingToLose() {
+    /// A closed store doesn't say what a write depends on, so a shown write still unanswered counts, even behind a
+    /// stuck one.
+    @Test func aShownWriteMarfaAnsweredWithoutTakingCostsNothingToLose() {
         let writes = [
             UnsentWrite(id: "stuck", kind: "updateItem", itemId: "a", body: "", verdict: "blocked"),
             UnsentWrite(id: "behind", kind: "updateItem", itemId: "a", body: "", verdict: nil),
@@ -487,8 +489,8 @@ import Testing
             UnsentWrite(id: "shown", kind: "updateItem", itemId: "c", body: "", verdict: "blocked"),
         ]
         let losing = PadMarfaLibrary.Unsent.losing(writes, settled: ["stuck", "behind", "waiting", "shown"])
-        #expect(losing.map(\.id) == ["refused", "waiting"])
-        #expect(PadMarfaLibrary.Unsent.pads(losing) == 2)
+        #expect(losing.map(\.id) == ["behind", "refused", "waiting"])
+        #expect(PadMarfaLibrary.Unsent.pads(losing) == 3)
     }
 
     @Test func theClearingAlertSaysPadPadSendsTheDraftAndBringsItBack() {

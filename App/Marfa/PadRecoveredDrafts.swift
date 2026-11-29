@@ -16,9 +16,10 @@ struct PadRecoveredDraft: Codable, Equatable, Sendable {
     let date: Date
 }
 
-/// Keeps every draft PadPad opened with text Marfa didn't take, one file each, until the person saves it or discards
-/// it. Its writes leave the queue only once its file is written, so a crash or quit never loses the text: at launch
-/// every draft kept here opens again. This is not an archive: a draft leaves as soon as the person decides.
+/// Keeps every draft PadPad opened with text Marfa didn't take, one file each, until the person saves, discards or
+/// empties it. Its writes leave the queue once its file is written, or once the person decides, so a crash or quit
+/// never loses the text: at launch every draft kept here opens again. This is not an archive: a draft leaves as soon
+/// as the person decides.
 @MainActor
 final class PadRecoveredDrafts {
     let folder: URL

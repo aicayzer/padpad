@@ -14,7 +14,7 @@ final class PadWorkspace {
     let folderAccess: PadFolderAccess
     /// The files the quick pad saved, for History.
     let recentPads: PadRecentPads
-    /// The drafts opened with text Marfa didn't take, kept until the person saves or discards each.
+    /// The drafts opened with text Marfa didn't take, kept until the person saves, discards or empties each.
     let recoveredDrafts: PadRecoveredDrafts
     private(set) var documents: [PadDocument] = []
     private var focusedDocument: PadDocument

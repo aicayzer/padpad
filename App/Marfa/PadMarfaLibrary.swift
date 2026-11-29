@@ -172,11 +172,11 @@ final class PadMarfaLibrary {
     struct Unsent: Sendable {
         /// The pads the writes change.
         let pads: Int
-        /// The writes removing the store would lose that matter.
+        /// How many writes `losing` counts.
         let writes: Int
         let remove: @Sendable () async throws -> Void
 
-        /// The writes removing the store would lose that matter: every write whose text PadPad hasn't shown elsewhere,
+        /// The writes whose loss matters if the store is removed: every write whose text PadPad hasn't shown elsewhere,
         /// and every shown write still unanswered, which may yet change its item. A closed store doesn't say what a
         /// write depends on, so a shown write counts even behind a write that never goes. A shown write Marfa answered
         /// without taking never goes again by itself, so it costs nothing; a closed store gives a verdict without its

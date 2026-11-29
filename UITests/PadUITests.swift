@@ -99,7 +99,7 @@ final class PadUITests: PadUITestCase {
         attach(settings.screenshot(), name: "Pad Settings General")
 
         selectTab("Files", in: settings)
-        XCTAssertTrue(settings.staticTexts["Save automatically"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(settings.popUpButtons["draftKeeping"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         expectValue(original, in: editor)
         attach(settings.screenshot(), name: "Pad Settings Files")
 
@@ -377,7 +377,7 @@ final class PadUITests: PadUITestCase {
                        "Changing access must keep Settings active without a test-driven activation")
         XCTAssertTrue(editor.exists, "Changing access must not dismiss the draft behind Settings")
         selectTab("Files", in: settings)
-        XCTAssertTrue(settings.staticTexts["Save automatically"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.popUpButtons["draftKeeping"].firstMatch.waitForExistence(timeout: 5))
         expectValue(draft, in: editor)
         selectTab("General", in: settings)
         attach(settings.screenshot(), name: "Settings remains usable without Dock icon")
@@ -441,7 +441,7 @@ final class PadUITests: PadUITestCase {
             XCTAssertTrue(appearance.isEnabled)
             attach(settings.screenshot(), name: "Settings General \(mode)")
             selectTab("Files", in: settings)
-            XCTAssertTrue(settings.staticTexts["Save automatically"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(settings.popUpButtons["draftKeeping"].firstMatch.waitForExistence(timeout: 5))
             XCTAssertTrue(settings.popUpButtons["draftLifetime"].firstMatch.isEnabled)
             attach(settings.screenshot(), name: "Settings Files \(mode)")
             selectTab("Shortcuts", in: settings)

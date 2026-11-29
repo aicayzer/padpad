@@ -49,11 +49,11 @@ xcodebuild -project Pad.xcodeproj -scheme Pad -testPlan Native -destination 'pla
   -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
 ```
 
+The Marfa suites (`Tests/MarfaTests.swift`) use the `marfa-swift` package's fake working copy and in-memory keychain, so they need no server and run in the Native plan.
+
 ### Waiting in unit tests
 
 A unit test never sleeps for a fixed time. To wait for something to happen, such as the editor becoming ready or a save finishing, call `waitUntil` from `Tests/Waiting.swift` with the condition. It returns as soon as the condition holds and fails the test at its deadline. To let AppKit and SwiftUI catch up with a change that has no observable result, call `settleRunLoop()`. To show that something did not happen, first wait for a signal that the work which could have caused it has finished, such as `!document.isBusy` or a script round trip through `finishPendingPageMessages()`, and then assert the absence.
-
-The Marfa suites (`Tests/MarfaTests.swift`) use the `marfa-swift` package's fake working copy and in-memory keychain, so they need no server and run in the Native plan.
 
 ### Marfa server test
 

@@ -476,12 +476,16 @@ extension PadDocument {
     }
 
     func finishCurrent(retainingDocument: Bool = false) -> Bool {
-        guard isDirty else { return true }
-        // Hiding a draft kept in Marfa queues its text. Other transitions flush first, so a draft still dirty here
-        // didn't reach the copy and gets the usual decision.
-        if keepsInMarfa, retainingDocument {
-            queueMarfaSend()
-            return true
+        if keepsInMarfa {
+            // A pad kept in Marfa is finished once its text and title are safe there. Hiding queues them. Other
+            // transitions flush first, so a pad still not safe here didn't reach the copy and gets the usual decision.
+            if marfaHoldsText() { return true }
+            if retainingDocument {
+                queueMarfaSend()
+                return true
+            }
+        } else {
+            guard isDirty else { return true }
         }
         if isQuickPad && drafts.saveAutomatically {
             saveCurrent()
@@ -497,6 +501,9 @@ extension PadDocument {
                 return !isDirty
             case .discard:
                 text = savedText
+                // An emptied draft starts over, without its name, error or item, so nothing sends the blank the person
+                // chose over the item it was kept in.
+                if url == nil, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { startOverWithoutItem() }
                 reloadEditor()
             }
         } else {
@@ -614,6 +621,8 @@ extension PadDocument {
                 let exists = destination.withUnsafeFileSystemRepresentation { lstat($0!, &attributes) == 0 }
                 guard !exists else { throw PadError.nameExists }
                 pendingName = stem
+                // The name is the title of the item a pad kept in Marfa is kept in.
+                scheduleMarfaSend()
             }
             error = nil
             announceFile("Renamed")

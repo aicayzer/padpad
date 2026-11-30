@@ -23,6 +23,8 @@ final class PadWorkspace {
     private(set) var isTransitioning = false
     /// PadPad agreed to quit, so nothing new opens.
     private(set) var isTerminating = false
+    /// PadPad is asking each window whether it may quit.
+    private(set) var isQuitting = false
     private(set) var resetError: String?
     private let presentAlert: PadAlert.Presenter?
 
@@ -67,46 +69,58 @@ final class PadWorkspace {
             pad?.reconcileWithMarfa()
         }
         marfa.onLocalDraft = { [weak pad] keepsCopy in pad?.becomeLocalDraft(keepingItem: keepsCopy) }
-        marfa.onFailure = { [weak self] in self?.recover($0) ?? false }
-        marfa.textOnlyInMemory = { [weak self] in
-            Set(self?.documents.filter { !$0.recoveredDraftOnDisk }.flatMap { $0.recoveredDraft?.writes ?? [] } ?? [])
+        marfa.onFailure = { [weak self] in self?.recover($0) }
+        marfa.onlyCopies = { [weak self] settling in
+            guard let self else { return [] }
+            let drafts = documents.filter { $0.recoveredDraft != nil }
+            let unkept = drafts.filter { !$0.recoveredDraftOnDisk }.flatMap { $0.recoveredDraft?.writes ?? [] }
+            // A draft on disk holds the text of its writes, so none of them is the only copy of the quick pad's text.
+            let onDisk = drafts.filter(\.recoveredDraftOnDisk).flatMap { $0.recoveredDraft?.writes ?? [] }
+            let padOnly = quickPad.marfaWritesHoldingOnlyCopy(among: settling).subtracting(onDisk)
+            return settling.intersection(unkept).union(padOnly)
         }
     }
 
-    /// Shows again the text of writes Marfa didn't take. The quick pad keeps text that is still its own; any other
-    /// text opens in a draft window of its own, never over the quick pad's text, saying why, and is kept on disk until
-    /// the person saves it as a file or discards it. True once every write's text is in a draft on disk, so the writes
-    /// leave the queue; a crash before then leaves them, and the next look shows the same drafts, never a second window
-    /// for the same writes. False while PadPad quits or resets, so it is shown at a later look or the next launch, and
-    /// while it can't be kept on disk: the draft still opens and says so, its writes stay in the queue, and the quick
-    /// pad keeps them, until a later look keeps it or the person decides.
-    func recover(_ recovery: PadMarfaRecovery) -> Bool {
-        guard !isTransitioning, !isTerminating else { return false }
-        if let kept = quickPad.takeMarfaFailure(recovery) { return kept }
+    /// Shows again the text of writes Marfa didn't take, and says why the writes may now leave the queue. Text that is
+    /// still the quick pad's stays there: `sentAgain` once the pad sends all of it again, nil while the pad shows the
+    /// writes as not taken. Any other text opens in a draft window of its own, never over the quick pad's text, saying
+    /// why, and is kept on disk until the person saves it as a file or discards it (`keptOnDisk` once every write's
+    /// text is in a draft on disk). A crash before then leaves the writes, and the next look shows the same drafts,
+    /// never a second window for the same writes. Nil while PadPad quits or resets, so it is shown at a later look or
+    /// the next launch, and while a draft can't be kept on disk: it still opens and says so, its writes stay in the
+    /// queue, and the quick pad keeps them, until a later look keeps it or the person decides.
+    func recover(_ recovery: PadMarfaRecovery) -> PadMarfaRelease? {
+        guard !isTransitioning, !isTerminating else { return nil }
+        // A window already showing some of the writes keeps what it shows, since the person may be editing it. It is
+        // kept on disk before the quick pad answers, since the quick pad holds its own copy of that text only until a
+        // draft on disk does.
+        let windows = documents.filter { window in
+            window.recoveredDraft.map { !recovery.writes.isDisjoint(with: $0.writes) } ?? false
+        }
+        let shown = Set(windows.flatMap { $0.recoveredDraft?.writes ?? [] })
+        var kept = windows.reduce(true) { kept, window in
+            (window.recoveredDraft.map { keep($0, shownIn: window) } ?? true) && kept
+        }
+        if kept, !shown.isEmpty { quickPad.marfaTextShownElsewhere(shown) }
+        if recovery.writes.isSubset(of: shown) { return kept ? .keptOnDisk : nil }
+        if let taken = quickPad.takeMarfaFailure(recovery) { return taken ? .sentAgain : nil }
         let body = recovery.body ?? ""
         let text = body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? recovery.title ?? "" : body
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             quickPad.marfaTextShownElsewhere(recovery.writes)
-            return true
+            return .sentAgain
         }
-        // A window already showing some of the writes keeps what it shows, since the person may be editing it; the
-        // writes it doesn't show open in a draft of their own, which holds all of the text.
-        let windows = documents.filter { window in
-            window.recoveredDraft.map { !recovery.writes.isDisjoint(with: $0.writes) } ?? false
-        }
-        let extra = recovery.writes.subtracting(windows.flatMap { $0.recoveredDraft?.writes ?? [] })
-        var kept = windows.reduce(true) { kept, window in
-            (window.recoveredDraft.map { keep($0, shownIn: window) } ?? true) && kept
-        }
+        // The writes no window shows open in a draft of their own, which holds all of the text.
+        let extra = recovery.writes.subtracting(shown)
         if let id = extra.contains(recovery.id) ? recovery.id : extra.sorted().first {
             let format = quickPad.drafts.format == .rtf ? PadFormat.md : quickPad.drafts.format
             let draft = PadRecoveredDraft(id: id, writes: extra.sorted(), title: recovery.title, text: text,
                                           format: format.rawValue, reason: recovery.failure.reason, date: .now)
             kept = keep(draft, shownIn: open(draft)) && kept
         }
-        guard kept else { return false }
+        guard kept else { return nil }
         quickPad.marfaTextShownElsewhere(recovery.writes)
-        return true
+        return .keptOnDisk
     }
 
     /// Writes the draft a window shows to disk, and says in the window whether it could. A failure is always said;
@@ -231,8 +245,12 @@ final class PadWorkspace {
     func prepareToTerminate() async -> Bool {
         guard !isTransitioning else { return false }
         isTransitioning = true
+        isQuitting = true
         defer {
             isTransitioning = false
+            isQuitting = false
+            // A canceled quit sends what the quick pad shows now, if a discarded draft held its text until then.
+            if !isTerminating, !quickPad.marfaHoldsText() { quickPad.scheduleMarfaSend() }
             marfa.recoverSoon()
         }
         // Capture every editor before allowing a destructive decision in any window.

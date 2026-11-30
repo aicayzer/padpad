@@ -69,8 +69,11 @@ final class PadDocument {
             if editorFeedback?.source == .edit { editorFeedback = nil }
         }
     }
-    /// The last text written: to the file, or, for a draft kept in Marfa, to the working copy's queue.
+    /// The last text written: to the file, or, for a draft kept in Marfa, to the working copy's queue. For a draft kept
+    /// in Marfa it only shows whether the pad looks unsaved; `marfaHoldsText()` decides whether its text is safe.
     var savedText = ""
+    /// Marfa turned Off and the pad is queuing its text before it becomes a local draft.
+    @ObservationIgnored var isLeavingMarfa = false
     /// The library quick-pad drafts are kept in. Nil for file windows.
     @ObservationIgnored var marfa: PadMarfaLibrary?
     /// The item this quick-pad draft is kept in. Nil until its first text is queued, and for a draft kept on this Mac.
@@ -78,6 +81,8 @@ final class PadDocument {
     @ObservationIgnored var marfaPause: any PadTypingPause = PadTimedPause()
     /// The last send or read in the chain each Marfa step waits its turn in.
     @ObservationIgnored var marfaSending: Task<Bool, Never>?
+    /// Sends queued in that chain that haven't finished. The pad doesn't clear while one is on its way.
+    @ObservationIgnored var marfaSendsInFlight = 0
     /// For a draft opened with text Marfa didn't take, the draft as `PadRecoveredDrafts` keeps it on disk until the
     /// person saves it as a file or discards it.
     @ObservationIgnored var recoveredDraft: PadRecoveredDraft?

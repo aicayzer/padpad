@@ -313,9 +313,10 @@ extension PadDocument {
         marfaLink = nil
     }
 
-    /// The pad drops its item, after the person cleared it or started a new one. Writes Marfa didn't take go with it,
-    /// since the person saw their text and let it go, unless a recovered draft shows it only in memory; writes still on
-    /// their way are shown again if Marfa doesn't take them.
+    /// The pad drops its item: it cleared after its time away, or the person started a new one or emptied it with
+    /// Discard. Writes Marfa didn't take go with it, since a pad holding any clears only by the person's choice, unless
+    /// a recovered draft shows their text only in memory; writes still on their way are shown again if Marfa doesn't
+    /// take them.
     func dropMarfaLink() {
         marfaPause.cancel()
         if let link = marfaLink { marfa?.settle(link.failed, because: .discarded) }

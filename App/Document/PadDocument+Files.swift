@@ -659,13 +659,24 @@ extension PadDocument {
     }
 
     private func confirmFileClose() async -> PadUnsavedChangesDecision {
-        guard let parent = dialogParent else { return confirmUnsavedChanges() }
         let alert = NSAlert()
-        alert.messageText = "Save changes to “\(displayName)”?"
-        alert.informativeText = "Your changes haven’t been saved."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Discard Changes")
+        if recoveredDraft != nil {
+            // Discarding here deletes the whole kept draft, not only the edits.
+            alert.messageText = "Save “\(displayName)”?"
+            alert.informativeText = "If you don’t save it, the text Marfa didn’t take is deleted."
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Discard")
+            alert.buttons.last?.hasDestructiveAction = true
+        } else {
+            alert.messageText = "Save changes to “\(displayName)”?"
+            alert.informativeText = "Your changes haven’t been saved."
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Discard Changes")
+        }
         alert.addButton(withTitle: "Cancel")
+        guard let parent = dialogParent else {
+            return recoveredDraft == nil ? confirmUnsavedChanges() : runAboveWindow(alert, choices: [.save, .discard])
+        }
         return await withCheckedContinuation { continuation in
             alert.beginSheetModal(for: parent) { response in
                 switch response {
@@ -680,7 +691,7 @@ extension PadDocument {
     private func confirmDiscardRecoveredDraft() async -> PadUnsavedChangesDecision {
         let alert = NSAlert()
         alert.messageText = "Discard this draft?"
-        alert.informativeText = "PadPad still keeps the text Marfa didn’t take. If you discard the draft, that text is deleted."
+        alert.informativeText = "If you discard this draft, the text Marfa didn’t take is deleted."
         alert.addButton(withTitle: "Discard")
         alert.buttons.first?.hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
@@ -729,7 +740,7 @@ extension PadDocument {
         return runAboveWindow(alert, choices: question == .discardDraft ? [.discard] : [.save, .discard])
     }
 
-    /// Runs an alert centred above this window. `choices` answer its buttons in order; any other button cancels.
+    /// Runs an alert centered above this window. `choices` answer its buttons in order; any other button cancels.
     private func runAboveWindow(_ alert: NSAlert, choices: [PadUnsavedChangesDecision]) -> PadUnsavedChangesDecision {
         // Lay out before attaching: resizing an attached alert can offset it from its owner.
         alert.layout()

@@ -254,9 +254,9 @@ final class PadMarfaLibrary {
     /// Off, so the open pad becomes a local draft. True when the copy stays, so the pad can go on in its item when
     /// Marfa turns on again.
     @ObservationIgnored var onLocalDraft: (@MainActor (_ keepsCopy: Bool) -> Void)?
-    /// Called once for each item whose writes Marfa didn't take, with their text. Returns true once the text is shown
-    /// somewhere, so the library takes the writes out of the queue; false leaves them for the next look.
-    @ObservationIgnored var onFailure: (@MainActor (PadMarfaRecovery) -> Bool)?
+    /// Called once for each item whose writes Marfa didn't take, with their text. Returns why the writes may leave the
+    /// queue once the text is shown somewhere, so the library settles them; nil leaves them for the next look.
+    @ObservationIgnored var onFailure: (@MainActor (PadMarfaRecovery) -> PadMarfaRelease?)?
     /// The writes whose text a window shows that no file on disk holds, such as a recovered draft whose file couldn't
     /// be written. `settle(_:because:)` never lets them go.
     @ObservationIgnored var textOnlyInMemory: (@MainActor () -> Set<String>)?
@@ -663,9 +663,10 @@ final class PadMarfaLibrary {
         return failure
     }
 
-    /// The one way a write Marfa didn't take leaves the queue: its text is safe elsewhere, for `reason`, so it goes once
-    /// Marfa stops trying it, and is never shown again. Kept across launches. A write whose text a window shows only in
-    /// memory stays, whatever the reason, until that text is on disk or the person decides in that window.
+    /// The one way a write Marfa didn't take leaves the queue, the look through the queue included: its text is safe
+    /// elsewhere, as `reason` says at each call, so it goes once Marfa stops trying it, and is never shown again. Kept
+    /// across launches. A write whose text a window shows only in memory stays, whatever the reason, until that text is
+    /// on disk or the person decides in that window.
     func settle(_ writes: Set<String>, because reason: PadMarfaRelease) {
         if !admit(writes) { return }
         recoverSoon()
@@ -755,7 +756,7 @@ final class PadMarfaLibrary {
         for key in keys {
             guard let group = groups[key], let recovery = await recovery(of: group, in: copy) else { continue }
             guard let onFailure, settings.settledWrites.isDisjoint(with: recovery.writes) else { continue }
-            if onFailure(recovery) { _ = admit(recovery.writes) }
+            if let reason = onFailure(recovery) { settle(recovery.writes, because: reason) }
         }
         let settled = settings.settledWrites
         var forget: [String] = []

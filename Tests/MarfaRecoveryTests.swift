@@ -383,7 +383,7 @@ import Testing
         // The draft is kept on disk, but PadPad stops before it takes the writes out of the queue.
         first.library.onFailure = { recovery in
             _ = workspace.recover(recovery)
-            return false
+            return nil
         }
         let create = try await recoverRefused("shown, then a crash", in: first)
         // Signed out, so nothing looks through the queue before the person discards the draft.
@@ -653,7 +653,7 @@ import Testing
         // The draft opens and is kept on disk, but PadPad stops before it takes the writes out of the queue.
         first.library.onFailure = { recovery in
             _ = workspace.recover(recovery)
-            return false
+            return nil
         }
         let create = try await recoverRefused("shown, then a crash", in: first)
         #expect(try await first.queued().contains { $0.id == create.id })
@@ -791,6 +791,129 @@ import Testing
         let losing = PadMarfaLibrary.Unsent.losing(writes, settled: ["stuck", "behind", "waiting", "shown"])
         #expect(losing.map(\.id) == ["behind", "refused", "waiting"])
         #expect(PadMarfaLibrary.Unsent.pads(losing) == 3)
+    }
+
+    /// The folder can't be written while Marfa is off, so the refused text opens in a draft that isn't on disk. Once
+    /// the folder can be written and Marfa is on again, a later look keeps that draft before the quick pad answers, and
+    /// the pad goes on in its item with all of its text.
+    @Test func aLaterLookKeepsADraftOfThePadsTextOnceMarfaIsOnAgain() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let refused = try await refuseAnEdit(in: fixture)
+        let id = try #require(pad.marfaLink?.itemID)
+        try breakRecoveredDrafts(in: fixture)
+        try await turnOff(fixture)
+        let draft = try #require(fixture.recovered.first)
+        try #require(!draft.recoveredDraftOnDisk)
+        try FileManager.default.removeItem(at: fixture.workspace.recoveredDrafts.folder)
+        fixture.fake.verdict = { _ in .accepted }
+        fixture.settings.destination = .feed
+        await fixture.library.switching?.value
+        try await waitUntil("the copy to hydrate") { fixture.library.hasHydrated }
+        await fixture.library.recoveriesFinished()
+        #expect(draft.recoveredDraftOnDisk)
+        #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == ["kept\nrefused words"])
+        #expect(try await fixture.queued().contains { $0.id == refused.id } == false)
+        #expect(fixture.recovered.count == 1)
+        #expect(pad.marfaLink?.refused == false)
+        #expect(pad.error == nil)
+        fixture.pause.fire()
+        await fixture.idle()
+        try await fixture.drain()
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "kept\nrefused words")
+        #expect(pad.marfaLink?.itemID == id)
+    }
+
+    /// A recovered draft not on disk is discarded at a quit, and a later window cancels the quit.
+    @Test func aCanceledQuitAfterDiscardingADraftNotOnDiskShowsNoneOfItsText() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        try breakRecoveredDrafts(in: fixture)
+        _ = try await recoverRefused("discarded, then a canceled quit", in: fixture)
+        let draft = try #require(fixture.recovered.first)
+        draft.resolveUnsavedChanges = { .discard }
+        let file = fixture.root.appending(path: "Open.md")
+        try "open file".write(to: file, atomically: true, encoding: .utf8)
+        fixture.workspace.open(file)
+        let window = try #require(fixture.workspace.documents.first { $0.url != nil })
+        window.text = "open file, unsaved"
+        window.resolveUnsavedChanges = { .cancel }
+        #expect(await fixture.workspace.prepareToTerminate() == false)
+        #expect(draft.recoveredDraft == nil)
+        #expect(draft.text.isEmpty)
+        #expect(!draft.isDirty)
+        #expect(draft.error == nil)
+    }
+
+    /// The look lets writes go through the same guard as every other path, saying why: the draft is on disk, or it
+    /// isn't and nothing goes.
+    @Test(arguments: [true, false])
+    func theLookSaysWhyTheWritesOfADraftMayLeaveTheQueue(_ onDisk: Bool) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let workspace = fixture.workspace
+        var reasons: [PadMarfaRelease?] = []
+        fixture.library.onFailure = { recovery in
+            let reason = workspace.recover(recovery)
+            reasons.append(reason)
+            return reason
+        }
+        if !onDisk { try breakRecoveredDrafts(in: fixture) }
+        let create = try await recoverRefused("kept on disk", in: fixture)
+        if onDisk {
+            #expect(reasons == [.keptOnDisk])
+            #expect(try await fixture.queued().contains { $0.id == create.id } == false)
+        } else {
+            #expect(!reasons.isEmpty && reasons.allSatisfy { $0 == nil })
+            #expect(try await fixture.queued().contains { $0.id == create.id })
+        }
+        #expect(!fixture.settings.settledWrites.contains(create.id))
+    }
+
+    /// Save on a refused pad lets the refused write go only once the write that carries all of its text is queued.
+    @Test func saveOnARefusedPadKeepsTheRefusedWriteUntilItsTextIsQueuedAgain() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let refused = try await refuseAnEdit(in: fixture)
+        let id = try #require(pad.marfaLink?.itemID)
+        let sent = fixture.updates(on: id).count
+        fixture.reads.before = { _ in throw CancellationError() }
+        await pad.saveToMarfa()
+        #expect(fixture.updates(on: id).count == sent)
+        #expect(!fixture.settings.settledWrites.contains(refused.id))
+        #expect(pad.marfaLink?.refused == true)
+        #expect(pad.marfaLink?.failed.contains(refused.id) == true)
+        #expect(pad.notice != "Saved to Marfa")
+        await fixture.library.recoveriesFinished()
+        #expect(try await fixture.queued().contains { $0.id == refused.id })
+        // Once the text is queued again, the refused write goes.
+        fixture.reads.before = nil
+        fixture.fake.verdict = { _ in .accepted }
+        await pad.saveToMarfa()
+        #expect(fixture.updates(on: id).count == sent + 1)
+        await fixture.library.recoveriesFinished()
+        #expect(try await fixture.queued().contains { $0.id == refused.id } == false)
+        #expect(pad.marfaLink?.refused == false)
+        #expect(pad.notice == "Saved to Marfa")
+    }
+
+    @Test func quittingKeepsTheNameOfARenamedRecoveredDraft() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        _ = try await recoverRefused("renamed before a quit", in: fixture)
+        let draft = try #require(fixture.recovered.first)
+        #expect(draft.recoveredDraftQuitQuestion == nil)
+        #expect(draft.rename(to: "Trip notes"))
+        // A rename alone is an edit the file on disk doesn't hold yet.
+        #expect(draft.recoveredDraftQuitQuestion == .saveEdits)
+        #expect(await fixture.workspace.prepareToTerminate())
+        #expect(fixture.workspace.recoveredDrafts.all().map(\.title) == ["Trip notes"])
+        let relaunched = try await MarfaFixture(destination: .feed, relaunching: fixture)
+        await relaunched.library.recoveriesFinished()
+        #expect(relaunched.recovered.map(\.pendingName) == ["Trip notes"])
+        #expect(relaunched.recovered.map(\.text) == ["renamed before a quit"])
     }
 
     @Test func theClearingAlertSaysPadPadSendsTheDraftAndBringsItBack() {

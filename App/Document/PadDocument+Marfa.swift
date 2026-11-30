@@ -243,7 +243,8 @@ extension PadDocument {
     /// Takes writes Marfa didn't take, if they are the pad's. Nil when they aren't, or when the pad can't show their
     /// text, so the library shows it in a draft of its own. False while the pad shows their text: on its item it stops
     /// sending and says so, until the person saves again. True when the text is still the pad's, since the writes were
-    /// for an item the pad left, or the pad sent its text again since, and it sends all of its text where it is now.
+    /// for an item the pad left, or the pad sent its text again since, and it sends all of its text where it is now;
+    /// false while any of them is one the pad still keeps.
     ///
     /// While Marfa is off the pad is a local draft, which clears as one, so the text opens in a draft of its own, and
     /// the pad sends all of its text when Marfa turns on again.
@@ -260,7 +261,10 @@ extension PadDocument {
         let fresh = recovery.writes.subtracting(link.handled)
         guard !fresh.isEmpty else { return link.failed.isDisjoint(with: recovery.writes) }
         link.handled.formUnion(fresh)
-        guard let item = recovery.itemID, item == link.itemID || link.failedItems.contains(item) else { return true }
+        // During a save the pad still keeps the writes it is sending again, until the new write is queued.
+        guard let item = recovery.itemID, item == link.itemID || link.failedItems.contains(item) else {
+            return link.failed.isDisjoint(with: recovery.writes)
+        }
         link.failedItems.insert(item)
         link.failed.formUnion(recovery.writes)
         if !link.refused {
@@ -323,18 +327,22 @@ extension PadDocument {
         }
     }
 
-    /// A draft of its own shows the text of these writes now. While Marfa is off the pad stops keeping them and no
-    /// longer says Marfa didn't take them, so it clears as a draft does, and sends all of its text if Marfa turns on
-    /// again.
+    /// A draft on disk holds the text of these writes now, so the pad stops keeping them and no longer says Marfa
+    /// didn't take them. With Marfa on it goes on in the same item and sends all of its text; while Marfa is off it
+    /// clears as a draft does, and sends all of its text if Marfa turns on again.
     func marfaTextShownElsewhere(_ writes: Set<String>) {
-        guard !keepsInMarfa, let link = marfaLink, !link.failed.isDisjoint(with: writes) else { return }
+        guard let link = marfaLink, !link.failed.isDisjoint(with: writes) else { return }
         link.failed.subtract(writes)
         guard link.failed.isEmpty else { return }
         link.failedItems = []
         link.refused = false
         link.sent = nil
         if error == PadMarfaProblem.refused.message || error == PadMarfaProblem.needsUpdate.message { error = nil }
-        if !link.rejoining { marfaLink = nil }
+        if keepsInMarfa {
+            scheduleMarfaSend()
+        } else if !link.rejoining {
+            marfaLink = nil
+        }
     }
 
     /// Shows a draft opened with text Marfa didn't take, as it is kept on disk. `onDisk` says whether a file holds it.
@@ -342,10 +350,7 @@ extension PadDocument {
         let format = PadFormat(rawValue: draft.format).flatMap { $0 == .rtf ? nil : $0 } ?? .md
         replaceDraft(format: format, text: draft.text)
         savedText = ""
-        pendingName = nil
-        if let title = draft.title, !title.isEmpty, draft.text != title, let name = try? PadFilename.validatedStem(title) {
-            pendingName = name
-        }
+        pendingName = Self.shownName(of: draft)
         error = .recoveredDraft(reason: draft.reason, kept: true)
         recoveredDraft = draft
         recoveredDraftOnDisk = onDisk
@@ -388,7 +393,11 @@ extension PadDocument {
             reloadEditor()
             return true
         case .discard:
+            // The window shows none of the discarded text, in case a later window cancels the quit.
             forgetRecoveredDraft(because: .discarded)
+            text = savedText
+            error = nil
+            reloadEditor()
             return true
         }
     }
@@ -400,10 +409,17 @@ extension PadDocument {
         return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .discardDraft : .saveDraft
     }
 
-    /// The draft holding what the window shows: its edits, or the draft as it was when the person emptied it.
+    /// The draft holding what the window shows: its edits and name, or the draft as it was when the person emptied it.
     private func recoveredDraftShown(over draft: PadRecoveredDraft) -> PadRecoveredDraft {
         let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return blank || text == draft.text ? draft : draft.editing(text, title: pendingName)
+        let unchanged = text == draft.text && pendingName == Self.shownName(of: draft)
+        return blank || unchanged ? draft : draft.editing(text, title: pendingName)
+    }
+
+    /// The name a recovered draft's window shows for its title, or nil when the title is its text or not a name.
+    private static func shownName(of draft: PadRecoveredDraft) -> String? {
+        guard let title = draft.title, !title.isEmpty, draft.text != title else { return nil }
+        return try? PadFilename.validatedStem(title)
     }
 
     /// Saves to Marfa: Feed moves the item to the library, Library sends now. Both confirm.
@@ -412,22 +428,36 @@ extension PadDocument {
         operation = .transition
         defer { operation = nil }
         guard await captureLatestEditor() else { return }
-        // Saving a pad deleted elsewhere keeps it as a new item. Saving a pad Marfa didn't take sends all of it again,
-        // once the writes it didn't take are out of the queue.
+        // Saving a pad deleted elsewhere keeps it as a new item. Saving a pad Marfa didn't take sends all of it again.
+        // The writes it replaces leave the queue only once the write that carries all of the text is queued, so a
+        // failed save leaves the text in the queue as well as in the window.
+        var replaced = Set<String>()
+        var refusedLink: PadMarfaLink?
+        var refusedItems = Set<String>()
         if let link = marfaLink, link.deletedElsewhere {
-            marfa?.settle(link.writes, because: .sentAgain)
+            replaced = link.writes
             marfaLink = nil
             savedText = ""
         }
         if let link = marfaLink, link.refused {
-            marfa?.settle(link.failed, because: .sentAgain)
-            link.failed = []
+            replaced = link.failed
+            refusedItems = link.failedItems
             link.failedItems = []
             link.refused = false
+            refusedLink = link
+        }
+        guard let sending = queueMarfaSend(tier: .library), await sending.value else {
+            if let refusedLink, refusedLink === marfaLink {
+                refusedLink.failedItems.formUnion(refusedItems)
+                refusedLink.refused = true
+            }
+            return
+        }
+        refusedLink?.failed.subtract(replaced)
+        if !replaced.isEmpty {
+            marfa?.settle(replaced, because: .sentAgain)
             await marfa?.recoveriesFinished()
         }
-        guard let sending = queueMarfaSend(tier: .library) else { return }
-        guard await sending.value else { return }
         error = nil
         notice = "Saved to Marfa"
     }

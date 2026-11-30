@@ -28,7 +28,7 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .saveItem) {
             Button("Save") { document.save() }
                 .keyboardShortcut(document.editingShortcuts.shortcut(for: .save)?.toSwiftUI)
-                .disabled(!canEdit || !document.isDirty)
+                .disabled(!canEdit || !document.canSave)
             Button("Save As…") { Task { await document.saveAs() } }
                 .keyboardShortcut(document.editingShortcuts.shortcut(for: .saveAs)?.toSwiftUI)
                 .disabled(!canEdit || !document.canSave)

@@ -49,9 +49,26 @@ xcodebuild -project Pad.xcodeproj -scheme Pad -testPlan Native -destination 'pla
   -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
 ```
 
+The Marfa suites in `Tests/MarfaTests.swift`, `Tests/MarfaRecoveryTests.swift` and `Tests/MarfaInterleavingTests.swift` use the `marfa-swift` package's fake working copy and in-memory keychain, so they need no server and run in the Native plan. `MarfaServerTests` is the one exception, described below.
+
 ### Waiting in unit tests
 
 A unit test never sleeps for a fixed time. To wait for something to happen, such as the editor becoming ready or a save finishing, call `waitUntil` from `Tests/Waiting.swift` with the condition. It returns as soon as the condition holds and fails the test at its deadline. To let AppKit and SwiftUI catch up with a change that has no observable result, call `settleRunLoop()`. To show that something did not happen, first wait for a signal that the work which could have caused it has finished, such as `!document.isBusy` or a script round trip through `finishPendingPageMessages()`, and then assert the absence.
+
+### Marfa server test
+
+`MarfaServerTests` runs the quick pad against a real Marfa server through the real working copy: it creates a pad in the feed, updates it, saves it to the library, reads it back, then queues an edit while the server is out of reach and drains it when the server returns. It reports as skipped unless the test process has a server address and an API key:
+
+- `TEST_RUNNER_MARFA_API_URL` is the server's address.
+- `TEST_RUNNER_MARFA_API_KEY` is an API key for it that can write `core.note`.
+
+The test writes items on that server, tagged `pad-test-` and a random suffix, and deletes them at the end. Point it only at a throwaway test server, never at a Marfa that holds anyone's work. It uses no keychain.
+
+```sh
+TEST_RUNNER_MARFA_API_URL=https://marfa.example.test TEST_RUNNER_MARFA_API_KEY=... \
+  xcodebuild -project Pad.xcodeproj -scheme Pad -testPlan Native -destination 'platform=macOS' \
+  -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO -only-testing:PadTests/MarfaServerTests test
+```
 
 ### Window and UI tests
 
@@ -81,7 +98,8 @@ Workflow `CI` runs on pull requests, not on pushes to `main`. A superseded run i
 | Changes | Always | `scripts/ci-scope.mjs` lists the changed paths and picks the lanes below. A path no rule names runs every lane, and so does a change to the workflow or the script. |
 | Editor | `editor/` changed | Typecheck, test and build the editor on Linux. |
 | Scripts | `scripts/`, `ci_scripts/` or `project.yml` changed | Syntax of the release and signing scripts, and the release tag rules, on Linux. |
-| App | Anything that can change the app or the unit tests | Generated-project check, the Native plan with window suites, and a Release build. |
+| App | Anything that can change the app or the unit tests | Generated-project check, and the Native plan with window suites. |
+| Release | Anything that can change what the UI tests drive, and the pull request is not a draft | A Release build, beside the App lane, since optimizing the Marfa package's generated types alone takes over 12 minutes on the runner. |
 | ui (UIEditor), ui (UIShell), ui (UISettings) | Anything that can change what the UI tests drive, and the pull request is not a draft | One job per plan, in parallel. |
 
 What each kind of change runs:
@@ -93,7 +111,7 @@ What each kind of change runs:
 | A new or removed unit test file, with its lines in the generated project | App |
 | `scripts/`, `ci_scripts/` | Scripts |
 | `editor/` tests (`*.test.ts`, `editor/test/`, `vitest.config.ts`) | Editor |
-| `UITests/`, the UI test plans, the app, the other editor files, `Config/`, `project.yml` | Every lane the change reaches, including UI |
+| `UITests/`, the UI test plans, the app, the other editor files, `Config/`, `project.yml` | Every lane the change reaches, including Release and UI |
 
 The UI lanes skip a change only when it cannot reach the app or the UI test bundle. The fixtures that `project.yml` lists for `PadUITests` count as UI files, a generated-project change counts as unit-test-only only when every changed line names a unit test file, and `project.yml` always runs the UI lanes. When a rule is in doubt, extend `scripts/ci-scope.test.mjs` and let the change run.
 

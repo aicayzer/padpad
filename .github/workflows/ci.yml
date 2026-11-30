@@ -98,7 +98,7 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     # GitHub-hosted macOS 27 image: actions/runner-images issue 14404.
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
       actions: write
@@ -139,11 +139,6 @@ jobs:
             -destination 'platform=macOS' -derivedDataPath build/CI \
             -resultBundlePath build/Native.xcresult -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test | tee build.log
-      - name: Build Release
-        run: |
-          xcodebuild -project Pad.xcodeproj -scheme Pad -configuration Release \
-            -destination 'platform=macOS' -derivedDataPath build/CI \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -152,6 +147,39 @@ jobs:
           path: |
             build.log
             build/*.xcresult
+
+  # Whole-module optimization of the Marfa package's generated types takes over 12 minutes here, so the Release
+  # build runs beside the App lane instead of after it, only when the app can change and the pull request is ready.
+  release:
+    name: Release
+    needs: changes
+    if: needs.changes.outputs.ui == 'true' && github.event.pull_request.draft != true
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify toolchain
+        run: |
+          xcodebuild -version | head -1 | grep -E '^Xcode 27([.]|$)'
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 27
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: editor/package.json
+      - name: Build Release
+        run: |
+          set -o pipefail
+          xcodebuild -project Pad.xcodeproj -scheme Pad -configuration Release \
+            -destination 'platform=macOS' -derivedDataPath build/Release \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build | tee build.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: release-results
+          retention-days: 7
+          path: build.log
 
   # A skipped matrix job shows under its plain id, without a plan, so the job has no name of its own.
   ui:
@@ -198,7 +226,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [changes, editor, scripts, app, ui]
+    needs: [changes, editor, scripts, app, release, ui]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

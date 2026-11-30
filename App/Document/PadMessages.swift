@@ -14,6 +14,8 @@ struct PadAlert: Equatable {
         case saveAs, openSettings, chooseFile
         /// Confirms a format conversion that loses something.
         case convert
+        /// Confirms signing out of Marfa, losing the changes it hasn't taken.
+        case signOut
 
         var title: String {
             switch self {
@@ -21,6 +23,7 @@ struct PadAlert: Equatable {
             case .openSettings: "Open Settings"
             case .chooseFile: "Choose File…"
             case .convert: "Convert"
+            case .signOut: "Sign Out"
             }
         }
     }
@@ -43,6 +46,21 @@ struct PadAlert: Equatable {
         PadAlert(title: "Drafts clear \(clearing)",
                  message: "This draft was kept this time. To keep a draft, save it.",
                  action: .openSettings, informs: true)
+    }
+
+    /// Explains, the first time it happens, that a closed draft kept in Marfa cleared and a new one started.
+    static func draftSentToMarfa(clearing: String) -> PadAlert {
+        PadAlert(title: "Drafts clear \(clearing)",
+                 message: "PadPad sends your last draft to Marfa and opens it again if Marfa doesn’t take it.",
+                 action: .openSettings, informs: true)
+    }
+
+    /// Asks before signing out loses changes Marfa hasn't taken yet.
+    static func signOutUnsent(pads: Int) -> PadAlert {
+        let changes = pads == 1 ? "Changes to 1 pad haven’t" : "Changes to \(pads) pads haven’t"
+        return PadAlert(title: "Sign out of Marfa?",
+                        message: "\(changes) reached Marfa yet. If you sign out, they’re removed from this Mac.",
+                        action: .signOut)
     }
 
     /// Shows an alert, then reports whether the person chose its action.

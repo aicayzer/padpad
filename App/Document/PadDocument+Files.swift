@@ -210,13 +210,21 @@ extension PadDocument {
 
     func save() {
         if synchronizeEditorThen({ self.save() }) { return }
+        if keepsInMarfa {
+            guard !isBusy, marfaLink != nil || isDirty else { return }
+            Task { await saveToMarfa() }
+            return
+        }
         // A draft with nothing in it never becomes a file, including through the keyboard shortcut.
         guard !isBusy, url != nil || isDirty else { return }
         saveCurrent()
     }
 
     /// A file window has a path to copy. A draft with text saves first, as Save does.
-    var canCopyPath: Bool { url != nil || isDirty }
+    var canCopyPath: Bool { url != nil || hasDraftToSave }
+
+    /// A draft that can become a file: it has unsaved text, or its text is kept in Marfa.
+    var hasDraftToSave: Bool { isDirty || (keepsInMarfa && marfaLink != nil) }
 
     func copyFilePath() {
         if let url {
@@ -225,13 +233,13 @@ extension PadDocument {
             announceFile("Path copied")
             return
         }
-        guard isDirty else { return }
+        guard hasDraftToSave else { return }
         if synchronizeEditorThen({ self.copyFilePath() }) { return }
-        guard !isBusy, isDirty else { return }
+        guard !isBusy, hasDraftToSave else { return }
         saveCurrent(copyingPath: true)
     }
 
-    private func saveCurrent(copyingPath: Bool = false) {
+    func saveCurrent(copyingPath: Bool = false) {
         recordDiagnostic(.save)
         let namesFile = url == nil && pendingName == nil
         var observedBytes: Data?
@@ -267,6 +275,8 @@ extension PadDocument {
                     destination = try saveGeneratedFile(bytes)
                 }
                 url = destination
+                stopKeepingInMarfa()
+                forgetRecoveredDraft(because: .savedAsFile)
                 pendingName = nil
                 baseline = bytes
                 savedText = text
@@ -294,7 +304,7 @@ extension PadDocument {
         defer { operation = nil }
         guard await captureLatestEditor() else { return }
         // A draft with nothing in it never becomes a file.
-        guard url != nil || isDirty else { return }
+        guard url != nil || hasDraftToSave else { return }
         let previousFormat = currentFormat
         let saveFormat = targetFormat ?? currentFormat
         let id = documentID
@@ -357,6 +367,8 @@ extension PadDocument {
             documentScope?.stopAccessingSecurityScopedResource()
             documentScope = accessing ? destination : nil
             url = destination
+            stopKeepingInMarfa()
+            forgetRecoveredDraft(because: .savedAsFile)
             pendingName = nil
             baseline = bytes
             // A converted copy replaces the text; otherwise a late edit stays unsaved.
@@ -407,20 +419,10 @@ extension PadDocument {
     func share(from anchor: NSView? = nil) {
         if synchronizeEditorThen({ self.share(from: anchor) }) { return }
         guard canShare, let view = anchor ?? panel?.contentView else { return }
-        // An empty draft has nothing to copy, so its menu leaves Save As out.
-        let offersSaveAs = url != nil || isDirty
         operation = .sharing
         do {
             let picker = NSSharingServicePicker(items: [try shareableURL()])
-            let delegate = PadSharePickerDelegate(
-                saveAs: offersSaveAs ? { [weak self] in self?.chooseSaveAsFromShare() } : nil,
-                onDismiss: { [weak self] in
-                    // Choosing Save As has already handed the document to its panel.
-                    if self?.operation == .sharing { self?.operation = nil }
-                    self?.sharePicker = nil
-                    self?.shareDelegate = nil
-                    if self?.panel?.isKeyWindow == false { self?.lostFocus() }
-                })
+            let delegate = sharePickerDelegate()
             picker.delegate = delegate
             sharePicker = picker
             shareDelegate = delegate
@@ -433,6 +435,22 @@ extension PadDocument {
             operation = nil
             report(error, during: .share)
         }
+    }
+
+    /// The Share menu leads with Save As when there is something to save: a file, or a draft with text, unsaved or
+    /// kept in Marfa. An empty draft has nothing to copy.
+    var offersSaveAs: Bool { url != nil || hasDraftToSave }
+
+    func sharePickerDelegate() -> PadSharePickerDelegate {
+        PadSharePickerDelegate(
+            saveAs: offersSaveAs ? { [weak self] in self?.chooseSaveAsFromShare() } : nil,
+            onDismiss: { [weak self] in
+                // Choosing Save As has already handed the document to its panel.
+                if self?.operation == .sharing { self?.operation = nil }
+                self?.sharePicker = nil
+                self?.shareDelegate = nil
+                if self?.panel?.isKeyWindow == false { self?.lostFocus() }
+            })
     }
 
     /// The Share menu's first item: saves a copy anywhere on the Mac. The document stays busy from this moment, so
@@ -459,6 +477,12 @@ extension PadDocument {
 
     func finishCurrent(retainingDocument: Bool = false) -> Bool {
         guard isDirty else { return true }
+        // Hiding a draft kept in Marfa queues its text. Other transitions flush first, so a draft still dirty here
+        // didn't reach the copy and gets the usual decision.
+        if keepsInMarfa, retainingDocument {
+            queueMarfaSend()
+            return true
+        }
         if isQuickPad && drafts.saveAutomatically {
             saveCurrent()
             return !isDirty
@@ -485,7 +509,7 @@ extension PadDocument {
         guard !isBusy else { return false }
         operation = .transition
         defer { operation = nil }
-        return finishCurrent()
+        return keepRecoveredDraftThroughQuit() ?? finishCurrent()
     }
 
     func revealInFinder() {
@@ -519,7 +543,15 @@ extension PadDocument {
                 guard !isDirty else { show(); return }
             case .discard:
                 text = savedText
+                forgetRecoveredDraft(because: .discarded)
             }
+        } else if recoveredDraft != nil {
+            // An emptied draft still keeps the text Marfa didn't take on disk, so only the person deletes it.
+            let decision: PadUnsavedChangesDecision
+            if let resolveUnsavedChanges { decision = resolveUnsavedChanges() }
+            else { decision = await confirmDiscardRecoveredDraft() }
+            guard decision == .discard else { show(); return }
+            forgetRecoveredDraft(because: .discarded)
         }
         isActive = false
         markdownEditor?.allowsFocus = false
@@ -627,13 +659,24 @@ extension PadDocument {
     }
 
     private func confirmFileClose() async -> PadUnsavedChangesDecision {
-        guard let parent = dialogParent else { return confirmUnsavedChanges() }
         let alert = NSAlert()
-        alert.messageText = "Save changes to “\(displayName)”?"
-        alert.informativeText = "Your changes haven’t been saved."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Discard Changes")
+        if recoveredDraft != nil {
+            // Discarding here deletes the whole kept draft, not only the edits.
+            alert.messageText = "Save “\(displayName)”?"
+            alert.informativeText = "If you don’t save it, the text Marfa didn’t take is deleted."
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Discard")
+            alert.buttons.last?.hasDestructiveAction = true
+        } else {
+            alert.messageText = "Save changes to “\(displayName)”?"
+            alert.informativeText = "Your changes haven’t been saved."
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Discard Changes")
+        }
         alert.addButton(withTitle: "Cancel")
+        guard let parent = dialogParent else {
+            return recoveredDraft == nil ? confirmUnsavedChanges() : runAboveWindow(alert, choices: [.save, .discard])
+        }
         return await withCheckedContinuation { continuation in
             alert.beginSheetModal(for: parent) { response in
                 switch response {
@@ -645,6 +688,23 @@ extension PadDocument {
         }
     }
 
+    private func confirmDiscardRecoveredDraft() async -> PadUnsavedChangesDecision {
+        let alert = NSAlert()
+        alert.messageText = "Discard this draft?"
+        alert.informativeText = "If you discard this draft, the text Marfa didn’t take is deleted."
+        alert.addButton(withTitle: "Discard")
+        alert.buttons.first?.hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        guard let parent = dialogParent else {
+            return alert.runModal() == .alertFirstButtonReturn ? .discard : .cancel
+        }
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: parent) { response in
+                continuation.resume(returning: response == .alertFirstButtonReturn ? .discard : .cancel)
+            }
+        }
+    }
+
     private func confirmUnsavedChanges() -> PadUnsavedChangesDecision {
         let alert = NSAlert()
         alert.messageText = "Save changes?"
@@ -652,6 +712,36 @@ extension PadDocument {
         alert.addButton(withTitle: "Save Changes")
         alert.addButton(withTitle: "Discard Changes")
         alert.addButton(withTitle: "Cancel")
+        return runAboveWindow(alert, choices: [.save, .discard])
+    }
+
+    /// Asks about a draft with text Marfa didn't take that quitting can't write to disk.
+    func confirmQuit(_ question: PadRecoveredDraftQuestion) -> PadUnsavedChangesDecision {
+        let alert = NSAlert()
+        switch question {
+        case .saveEdits:
+            alert.messageText = "Save changes to “\(displayName)”?"
+            alert.informativeText = "PadPad couldn’t keep your changes to this draft. If you don’t save them, they’re lost. The draft stays as it was."
+            alert.addButton(withTitle: "Save Changes")
+            alert.addButton(withTitle: "Discard Changes")
+        case .saveDraft:
+            alert.messageText = "Save “\(displayName)”?"
+            alert.informativeText = "PadPad couldn’t keep the text Marfa didn’t take. If you don’t save it, it’s deleted."
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Discard")
+            alert.buttons.last?.hasDestructiveAction = true
+        case .discardDraft:
+            alert.messageText = "Discard this draft?"
+            alert.informativeText = "PadPad couldn’t keep the text Marfa didn’t take. If you quit, that text is deleted."
+            alert.addButton(withTitle: "Discard")
+            alert.buttons.first?.hasDestructiveAction = true
+        }
+        alert.addButton(withTitle: "Cancel")
+        return runAboveWindow(alert, choices: question == .discardDraft ? [.discard] : [.save, .discard])
+    }
+
+    /// Runs an alert centered above this window. `choices` answer its buttons in order; any other button cancels.
+    private func runAboveWindow(_ alert: NSAlert, choices: [PadUnsavedChangesDecision]) -> PadUnsavedChangesDecision {
         // Lay out before attaching: resizing an attached alert can offset it from its owner.
         alert.layout()
         let parent = dialogParent
@@ -664,11 +754,8 @@ extension PadDocument {
         parent?.addChildWindow(alert.window, ordered: .above)
         defer { parent?.removeChildWindow(alert.window) }
         NSApp.activate()
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: return .save
-        case .alertSecondButtonReturn: return .discard
-        default: return .cancel
-        }
+        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return choices.indices.contains(index) ? choices[index] : .cancel
     }
 }
 

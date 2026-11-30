@@ -149,6 +149,18 @@ struct PadMarfaRecovery: Equatable, Sendable {
     let body: String?
 }
 
+/// Why writes Marfa didn't take may leave the queue: where their text is now, or that the person let it go.
+enum PadMarfaRelease: CaseIterable {
+    /// A recovered draft's file on disk holds their text.
+    case keptOnDisk
+    /// The person saved their text as a file.
+    case savedAsFile
+    /// A newer write in the queue carries all of their text, or they carried none.
+    case sentAgain
+    /// The person discarded their text where PadPad showed it.
+    case discarded
+}
+
 /// PadPad's one working copy of a Marfa: opened with the sign-in's server, hydrated with the granted types in the
 /// background, and followed while signed in. Writes land in the copy's queue at once and reach the server when it
 /// answers, so nothing waits on the network to type, close, clear or quit.
@@ -245,6 +257,9 @@ final class PadMarfaLibrary {
     /// Called once for each item whose writes Marfa didn't take, with their text. Returns true once the text is shown
     /// somewhere, so the library takes the writes out of the queue; false leaves them for the next look.
     @ObservationIgnored var onFailure: (@MainActor (PadMarfaRecovery) -> Bool)?
+    /// The writes whose text a window shows that no file on disk holds, such as a recovered draft whose file couldn't
+    /// be written. `settle(_:because:)` never lets them go.
+    @ObservationIgnored var textOnlyInMemory: (@MainActor () -> Set<String>)?
 
     @ObservationIgnored private let opener: Opener
     @ObservationIgnored private let hydrator: Hydrator
@@ -648,12 +663,20 @@ final class PadMarfaLibrary {
         return failure
     }
 
-    /// The text of these writes is shown elsewhere, so they leave the queue once Marfa stops trying them, and are
-    /// never shown again. Kept across launches.
-    func settle(_ writes: Set<String>) {
-        guard !writes.isEmpty else { return }
-        settings.settledWrites.formUnion(writes)
+    /// The one way a write Marfa didn't take leaves the queue: its text is safe elsewhere, for `reason`, so it goes once
+    /// Marfa stops trying it, and is never shown again. Kept across launches. A write whose text a window shows only in
+    /// memory stays, whatever the reason, until that text is on disk or the person decides in that window.
+    func settle(_ writes: Set<String>, because reason: PadMarfaRelease) {
+        if !admit(writes) { return }
         recoverSoon()
+    }
+
+    /// Adds to the settled writes those whose text isn't shown only in memory. False when it added none.
+    private func admit(_ writes: Set<String>) -> Bool {
+        let settling = writes.subtracting(textOnlyInMemory?() ?? [])
+        guard !settling.isEmpty else { return false }
+        settings.settledWrites.formUnion(settling)
+        return true
     }
 
     /// The settled writes in `writes` that never go to the server: one Marfa answered without taking that stays in the
@@ -732,7 +755,7 @@ final class PadMarfaLibrary {
         for key in keys {
             guard let group = groups[key], let recovery = await recovery(of: group, in: copy) else { continue }
             guard let onFailure, settings.settledWrites.isDisjoint(with: recovery.writes) else { continue }
-            if onFailure(recovery) { settings.settledWrites.formUnion(recovery.writes) }
+            if onFailure(recovery) { _ = admit(recovery.writes) }
         }
         let settled = settings.settledWrites
         var forget: [String] = []

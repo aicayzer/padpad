@@ -287,15 +287,16 @@ extension PadDocument {
     /// The draft became a file: it keeps its text there and sends nothing more to Marfa.
     func stopKeepingInMarfa() {
         marfaPause.cancel()
-        if let link = marfaLink { marfa?.settle(link.writes) }
+        if let link = marfaLink { marfa?.settle(link.writes, because: .savedAsFile) }
         marfaLink = nil
     }
 
     /// The pad drops its item, after the person cleared it or started a new one. Writes Marfa didn't take go with it,
-    /// since the person saw their text; writes still on their way are shown again if Marfa doesn't take them.
+    /// since the person saw their text and let it go, unless a recovered draft shows it only in memory; writes still on
+    /// their way are shown again if Marfa doesn't take them.
     func dropMarfaLink() {
         marfaPause.cancel()
-        if let link = marfaLink { marfa?.settle(link.failed) }
+        if let link = marfaLink { marfa?.settle(link.failed, because: .discarded) }
         marfaLink = nil
     }
 
@@ -304,7 +305,7 @@ extension PadDocument {
     /// way are shown again if Marfa doesn't take them.
     ///
     /// A sign-out removes the copy once the person agreed to lose its unsent writes, so writes Marfa didn't take go
-    /// with it. While the copy stays, they stay in it until a look through it shows their text in a draft of its own,
+    /// with it, and the pad drops its item. While the copy stays, they stay in it until a look through it shows their text in a draft of its own,
     /// and the pad keeps them and doesn't clear until then. The pad keeps its item too, and goes on in it if Marfa turns
     /// on again before the draft clears.
     func becomeLocalDraft(keepingItem: Bool) {
@@ -312,7 +313,6 @@ extension PadDocument {
         guard let link = marfaLink else { return }
         savedText = ""
         guard keepingItem else {
-            marfa?.settle(link.failed)
             marfaLink = nil
             return
         }
@@ -337,8 +337,8 @@ extension PadDocument {
         if !link.rejoining { marfaLink = nil }
     }
 
-    /// Shows a draft opened with text Marfa didn't take, as it is kept on disk.
-    func showRecoveredDraft(_ draft: PadRecoveredDraft) {
+    /// Shows a draft opened with text Marfa didn't take, as it is kept on disk. `onDisk` says whether a file holds it.
+    func showRecoveredDraft(_ draft: PadRecoveredDraft, onDisk: Bool) {
         let format = PadFormat(rawValue: draft.format).flatMap { $0 == .rtf ? nil : $0 } ?? .md
         replaceDraft(format: format, text: draft.text)
         savedText = ""
@@ -348,29 +348,62 @@ extension PadDocument {
         }
         error = .recoveredDraft(reason: draft.reason, kept: true)
         recoveredDraft = draft
+        recoveredDraftOnDisk = onDisk
     }
 
     /// The person saved a draft PadPad opened with text Marfa didn't take as a file, or discarded it, so its kept copy
     /// goes, and its writes leave the queue even if the copy never reached the disk. Nothing else deletes it.
-    func forgetRecoveredDraft() {
+    func forgetRecoveredDraft(because reason: PadMarfaRelease) {
         guard let draft = recoveredDraft else { return }
+        // The window stops holding the writes first, so they can leave the queue.
+        recoveredDraft = nil
+        recoveredDraftOnDisk = false
         workspace?.recoveredDrafts.remove(draft.id)
-        workspace?.marfa.settle(Set(draft.writes))
+        workspace?.marfa.settle(Set(draft.writes), because: reason)
         // The quick pad kept its own writes only while no draft on disk held their text.
         workspace?.quickPad.marfaTextShownElsewhere(Set(draft.writes))
-        recoveredDraft = nil
     }
 
     /// A draft opened with text Marfa didn't take stays on disk through a quit, with the text it shows now, and opens
-    /// again at launch. True when quitting without asking loses nothing it shows: it is on disk now, or it shows
-    /// nothing beyond what is already on disk or still in the queue. False leaves the usual decision.
-    func keepsRecoveredDraftThroughQuit() -> Bool {
-        guard let draft = recoveredDraft, let drafts = workspace?.recoveredDrafts else { return false }
+    /// again at launch. When it can't be written, quitting asks whenever that would lose what it shows. True when
+    /// quitting loses nothing the person didn't let go; nil when this isn't such a draft.
+    func keepRecoveredDraftThroughQuit() -> Bool? {
+        guard let draft = recoveredDraft, let drafts = workspace?.recoveredDrafts else { return nil }
+        let current = recoveredDraftShown(over: draft)
+        if (try? drafts.keep(current)) != nil {
+            recoveredDraft = current
+            recoveredDraftOnDisk = true
+            return true
+        }
+        guard let question = recoveredDraftQuitQuestion else { return true }
+        switch resolveUnsavedChanges?() ?? confirmQuit(question) {
+        case .save where question != .discardDraft:
+            saveCurrent()
+            return !isDirty
+        case .save, .cancel:
+            return false
+        case .discard where question == .saveEdits:
+            // Only the edits go: the draft stays on disk as it is.
+            text = draft.text
+            reloadEditor()
+            return true
+        case .discard:
+            forgetRecoveredDraft(because: .discarded)
+            return true
+        }
+    }
+
+    /// What quitting asks when the draft can't be written now. Nil when the file on disk holds all it shows.
+    var recoveredDraftQuitQuestion: PadRecoveredDraftQuestion? {
+        guard let draft = recoveredDraft else { return nil }
+        if recoveredDraftOnDisk { return recoveredDraftShown(over: draft) == draft ? nil : .saveEdits }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .discardDraft : .saveDraft
+    }
+
+    /// The draft holding what the window shows: its edits, or the draft as it was when the person emptied it.
+    private func recoveredDraftShown(over draft: PadRecoveredDraft) -> PadRecoveredDraft {
         let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let current = blank || text == draft.text ? draft : draft.editing(text, title: pendingName)
-        guard (try? drafts.keep(current)) != nil else { return current == draft }
-        recoveredDraft = current
-        return true
+        return blank || text == draft.text ? draft : draft.editing(text, title: pendingName)
     }
 
     /// Saves to Marfa: Feed moves the item to the library, Library sends now. Both confirm.
@@ -382,12 +415,12 @@ extension PadDocument {
         // Saving a pad deleted elsewhere keeps it as a new item. Saving a pad Marfa didn't take sends all of it again,
         // once the writes it didn't take are out of the queue.
         if let link = marfaLink, link.deletedElsewhere {
-            marfa?.settle(link.writes)
+            marfa?.settle(link.writes, because: .sentAgain)
             marfaLink = nil
             savedText = ""
         }
         if let link = marfaLink, link.refused {
-            marfa?.settle(link.failed)
+            marfa?.settle(link.failed, because: .sentAgain)
             link.failed = []
             link.failedItems = []
             link.refused = false

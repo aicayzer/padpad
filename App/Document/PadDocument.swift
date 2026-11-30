@@ -22,6 +22,16 @@ enum PadUnsavedChangesDecision {
     case save, discard, cancel
 }
 
+/// What quitting asks about a draft PadPad opened with text Marfa didn't take, when the draft can't be written now.
+enum PadRecoveredDraftQuestion {
+    /// Its file holds the draft, not the edits: Save, Discard Changes (the file stays) or Cancel.
+    case saveEdits
+    /// No file holds the text it shows: Save, Discard (the text is deleted) or Cancel.
+    case saveDraft
+    /// No file holds the text, and the person emptied the window: Discard or Cancel.
+    case discardDraft
+}
+
 /// One quick pad or file window's document. State lives here; the extensions in `PadDocument+*.swift`
 /// add behavior by concern and update that state directly, so it is internal rather than private.
 @MainActor
@@ -71,6 +81,9 @@ final class PadDocument {
     /// For a draft opened with text Marfa didn't take, the draft as `PadRecoveredDrafts` keeps it on disk until the
     /// person saves it as a file or discards it.
     @ObservationIgnored var recoveredDraft: PadRecoveredDraft?
+    /// Whether a file in `PadRecoveredDrafts` holds `recoveredDraft`. Until one does, the window holds the only copy of
+    /// its text outside the queue, so its writes stay there.
+    @ObservationIgnored var recoveredDraftOnDisk = false
     var isActive = false
     var settingsPresented = false
     var showSettings: @MainActor () -> Void = {}

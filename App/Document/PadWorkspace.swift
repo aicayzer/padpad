@@ -68,6 +68,9 @@ final class PadWorkspace {
         }
         marfa.onLocalDraft = { [weak pad] keepsCopy in pad?.becomeLocalDraft(keepingItem: keepsCopy) }
         marfa.onFailure = { [weak self] in self?.recover($0) ?? false }
+        marfa.textOnlyInMemory = { [weak self] in
+            Set(self?.documents.filter { !$0.recoveredDraftOnDisk }.flatMap { $0.recoveredDraft?.writes ?? [] } ?? [])
+        }
     }
 
     /// Shows again the text of writes Marfa didn't take. The quick pad keeps text that is still its own; any other
@@ -110,6 +113,7 @@ final class PadWorkspace {
     /// success replaces only what the draft said before.
     private func keep(_ draft: PadRecoveredDraft, shownIn window: PadDocument) -> Bool {
         let kept = (try? recoveredDrafts.keep(draft)) != nil
+        if kept { window.recoveredDraftOnDisk = true }
         let message = PadMessage.recoveredDraft(reason: draft.reason, kept: kept)
         if window.error != message, !kept || window.error?.text == message.text { window.error = message }
         return kept
@@ -119,18 +123,18 @@ final class PadWorkspace {
     /// launch, before the library starts.
     func restoreRecoveredDrafts() {
         for draft in recoveredDrafts.all() where !documents.contains(where: { $0.recoveredDraft?.id == draft.id }) {
-            open(draft)
+            open(draft, onDisk: true)
         }
     }
 
     @discardableResult
-    private func open(_ draft: PadRecoveredDraft) -> PadDocument {
+    private func open(_ draft: PadRecoveredDraft, onDisk: Bool = false) -> PadDocument {
         let document = PadDocument(defaults: defaults, defaultFolder: quickPad.folder,
                                    presentsWindow: presentsWindows, role: .file, drafts: quickPad.drafts,
                                    editingShortcuts: quickPad.editingShortcuts, presentAlert: presentAlert)
         document.appSettings = settings
         document.workspace = self
-        document.showRecoveredDraft(draft)
+        document.showRecoveredDraft(draft, onDisk: onDisk)
         documents.append(document)
         settings.hasFileWindows = true
         focusedDocument = document

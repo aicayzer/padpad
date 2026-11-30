@@ -497,6 +497,8 @@ extension PadDocument {
                 return !isDirty
             case .discard:
                 text = savedText
+                // An emptied pad starts over, so nothing sends the blank the person chose over the item it was kept in.
+                if marfaLink != nil, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { dropMarfaLink() }
                 reloadEditor()
             }
         } else {

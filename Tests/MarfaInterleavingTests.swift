@@ -36,6 +36,8 @@ import Testing
         #expect(tally.recovered > 0)
         #expect(tally.relaunches > 0)
         #expect(tally.rejoins > 0)
+        #expect(tally.answeredDuringSend > 0)
+        #expect(tally.clearedDuringSend > 0)
     }
 
     /// Walks that reach each way PadPad once broke a promise.
@@ -65,6 +67,14 @@ import Testing
         [.typeBelow, .pause, .take, .typeBelow, .pause, .refuse, .off, .clear, .on, .typeBelow, .pause, .take],
         // Marfa refuses an edit to a pad it holds, turns off and on again, and the pad goes on in its item.
         [.typeBelow, .pause, .take, .typeBelow, .pause, .refuse, .off, .on, .pause, .take],
+        // Marfa refuses an edit while a typing send waits on its read, refuses that send too, and the draft clears.
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .sendRefused, .refuse, .clear],
+        // The same, with Save waiting on its read when Marfa refuses the write it was sending again.
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .sendRefused, .saveRefused, .refuse, .clear],
+        // The draft clears after Marfa refused an edit while a send waited on its read.
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .sendRefusedCleared],
+        // The person takes back what a send waiting on its read carries, and the draft's time away ends.
+        [.typeBelow, .pause, .take, .sendCleared],
     ]
 
     @Test(arguments: known) func aKnownWalkKeepsItsPromises(_ steps: [WalkStep]) async throws {
@@ -80,12 +90,18 @@ enum WalkStep: String, CaseIterable {
     case take, refuse, block, dead
     case editBody, rename
     case clear, newDraft, save, saveAs, saveDrafts, quit, off, on
+    /// Marfa takes or refuses the pad's earlier writes while a send, typed or saved, waits on its read of the item.
+    case sendTaken, sendRefused, saveRefused
+    /// The draft's time away ends while a send waits on its read, after the person took back what it carries.
+    case sendCleared
+    /// Marfa refuses the pad's earlier writes while a send waits on its read, and then the draft's time away ends.
+    case sendRefusedCleared
 
     var weight: Int {
         switch self {
         case .type, .pause, .take: 6
         case .typeBelow, .editBody, .rename: 4
-        case .saveAs: 1
+        case .saveAs, .sendTaken, .sendRefused, .saveRefused, .sendCleared, .sendRefusedCleared: 1
         default: 2
         }
     }
@@ -122,10 +138,14 @@ struct WalkTally: CustomStringConvertible {
     var rejoins = 0
     var recovered = 0
     var elsewhere = 0
+    var answeredDuringSend = 0
+    var clearedDuringSend = 0
     var verdicts: [String: Int] = [:]
 
     @MainActor mutating func add(_ walk: Walk) {
         steps += walk.performed
+        answeredDuringSend += walk.answeredDuringSend
+        clearedDuringSend += walk.clearedDuringSend
         skipped += walk.skipped
         relaunches += walk.relaunches
         rejoins += walk.rejoins
@@ -138,6 +158,7 @@ struct WalkTally: CustomStringConvertible {
         let answers = verdicts.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
         return "\(steps) steps run, \(skipped) skipped as not possible, \(elsewhere) edits on another device, "
             + "\(relaunches) relaunches, \(rejoins) times Marfa turned on again after Off, "
+            + "\(answeredDuringSend) answers and \(clearedDuringSend) clears while a send read the item, "
             + "\(recovered) drafts shown again; PadPad's writes answered: \(answers)"
     }
 }
@@ -284,6 +305,10 @@ final class Walk {
     private(set) var rejoins = 0
     private(set) var recoveredDrafts = 0
     private(set) var elsewhere = 0
+    private(set) var answeredDuringSend = 0
+    private(set) var clearedDuringSend = 0
+    /// A promise broken in the middle of a step, which the next check reports.
+    private var broken: String?
 
     init() async throws {
         fixture = try await MarfaFixture(destination: .feed, reopens: true)
@@ -355,18 +380,38 @@ final class Walk {
         case .editBody, .rename:
             return try await writeElsewhere(renaming: step == .rename)
         case .clear:
-            let local = !pad.keepsInMarfa && pad.url == nil
-            let shown = pad.text
-            clock += 10_000
-            pad.close(now: clock)
-            await fixture.idle()
-            pad.showCurrent(now: clock.addingTimeInterval(901))
-            // A local draft clears as drafts do, as the person was told: text only it held, and never queued for Marfa,
-            // is theirs to let go. Marfa takes what PadPad queued, or PadPad shows it again.
-            if local, pad.text.isEmpty {
-                let reachable = server.texts + self.local() + unanswered() + queued()
-                typed.removeAll { word in shown.contains(word) && !reachable.contains { $0.contains(word) } }
+            await clear()
+        case .sendTaken, .sendRefused, .sendCleared, .sendRefusedCleared:
+            guard pad.keepsInMarfa, let id = pad.marfaLink?.itemID, pad.marfaLink?.refused != true else { return false }
+            let answer: ModelServer.Outcome? = switch step {
+            case .sendTaken: .take
+            case .sendRefused, .sendRefusedCleared: .refuse
+            default: nil
             }
+            if answer != nil { guard try await hasUnansweredWrite(on: id) else { return false } }
+            let word = token("t")
+            typed.append(word)
+            pad.text += "\n\(word)"
+            duringRead(of: id) { walk in
+                if let answer { try await walk.answerDuringRead(answer) }
+                guard step == .sendCleared, walk.pad.text.hasSuffix("\n\(word)") else { return }
+                // The person deletes the word they typed, so it is theirs to let go.
+                walk.pad.text.removeLast(word.count + 1)
+                walk.typed.removeAll { $0 == word }
+                walk.clearDuringSend()
+            }
+            fixture.pause.fire()
+            await fixture.idle()
+            fixture.reads.after = nil
+            if step == .sendRefusedCleared {
+                try await quiesce()
+                await clear()
+            }
+        case .saveRefused:
+            guard pad.keepsInMarfa, let id = pad.marfaLink?.itemID, try await hasUnansweredWrite(on: id) else { return false }
+            duringRead(of: id) { walk in try await walk.answerDuringRead(.refuse) }
+            await pad.saveToMarfa()
+            fixture.reads.after = nil
         case .newDraft:
             guard !padWouldAsk else { return false }
             pad.newFile(now: clock)
@@ -412,6 +457,60 @@ final class Walk {
         }
         try await quiesce()
         return true
+    }
+
+    /// Closes the pad and shows it after its time away.
+    private func clear() async {
+        let local = !pad.keepsInMarfa && pad.url == nil
+        let shown = pad.text
+        clock += 10_000
+        pad.close(now: clock)
+        await fixture.idle()
+        pad.showCurrent(now: clock.addingTimeInterval(901))
+        // A local draft clears as drafts do, as the person was told: text only it held, and never queued for Marfa,
+        // is theirs to let go. Marfa takes what PadPad queued, or PadPad shows it again.
+        if local, pad.text.isEmpty {
+            let reachable = server.texts + self.local() + unanswered() + queued()
+            typed.removeAll { word in shown.contains(word) && !reachable.contains { $0.contains(word) } }
+        }
+    }
+
+    /// Runs `action` once, when the pad's next send has read the item and before the read returns.
+    private func duringRead(of id: String, _ action: @escaping @MainActor (Walk) async throws -> Void) {
+        fixture.reads.after = { [weak self] read in
+            guard let self, read == id else { return }
+            self.fixture.reads.after = nil
+            try await action(self)
+        }
+    }
+
+    /// Whether the copy's queue holds a write of PadPad's to `id` that the server hasn't answered.
+    private func hasUnansweredWrite(on id: String) async throws -> Bool {
+        try await fixture.queued().contains { $0.itemId == id && $0.verdict == nil && !server.isForeign($0.id) }
+    }
+
+    /// Answers the queued writes with `outcome` while a send waits on its read, and waits until the pad acted on the
+    /// answers. Nothing here waits on the pad's sends, since one of them is waiting on this.
+    private func answerDuringRead(_ outcome: ModelServer.Outcome) async throws {
+        server.outcome = outcome
+        defer { server.outcome = .hold }
+        let report = try await fixture.fake.copy.queue.drain()
+        let answered = report.verdicts.map(\.id)
+        for id in answered {
+            try await waitUntil("the pad to hear the answer to \(id)") { [fixture] in fixture.answers.contains(id) }
+        }
+        await fixture.library.recoveriesFinished()
+        if !answered.isEmpty { answeredDuringSend += 1 }
+    }
+
+    /// Ends the pad's time away while a send waits on its read. The pad mustn't clear while the send is on its way.
+    private func clearDuringSend() {
+        let document = pad.documentID
+        clock += 10_000
+        pad.close(now: clock)
+        pad.showCurrent(now: clock.addingTimeInterval(901))
+        clearedDuringSend += 1
+        if pad.documentID != document { broken = broken ?? "the pad cleared while a send was on its way" }
     }
 
     /// Counts the server's changes the library tells, so a step can wait for the pad to hear them.
@@ -531,6 +630,7 @@ final class Walk {
     }
 
     private func check(final: Bool) async throws -> String? {
+        if let broken { return broken }
         if final {
             recoveredDrafts += fixture.recovered.count
         }

@@ -143,7 +143,26 @@ extension PadDocument {
             link = PadMarfaLink(type: marfa.settings.type, tier: tier ?? destination)
             marfaLink = link
         }
-        return enqueueMarfa { document in await document.send(snapshot, on: link, tier: tier, through: marfa) }
+        marfaSendsInFlight += 1
+        return enqueueMarfa { document in
+            defer { document.marfaSendsInFlight -= 1 }
+            return await document.send(snapshot, on: link, tier: tier, through: marfa)
+        }
+    }
+
+    /// Whether the quick pad, kept in Marfa, may clear after its time away without letting go of text. It may only
+    /// when nothing it queued failed, it isn't refused or deleted elsewhere, no send is on its way, and what it shows
+    /// is in its last queued write. Unanswered writes don't stop it: the copy's queue holds their text, and if Marfa
+    /// doesn't take one, its text opens as a draft of its own. Whether the pad looks unsaved doesn't count.
+    var marfaLetsClear: Bool {
+        guard let link = marfaLink else { return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard link.failed.isEmpty, !link.refused, !link.deletedElsewhere, marfaSendsInFlight == 0 else { return false }
+        guard let sent = link.sent else {
+            return link.writes.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard sent.body == text else { return false }
+        // A title from the first line is in the text; a name the person gave is theirs too.
+        return pendingName == nil || sent.title == marfaTitle
     }
 
     /// Queues what typing left unsent and waits until the copy holds it. False when the text didn't reach the copy.
@@ -267,11 +286,10 @@ extension PadDocument {
         }
         link.failedItems.insert(item)
         link.failed.formUnion(recovery.writes)
-        if !link.refused {
-            stopSending(link, after: recovery.createFailed ? .createItem : .updateItem)
-            notice = nil
-            error = recovery.failure.padMessage
-        }
+        // Said again on a pad already refused, since a send during a read may have marked it saved.
+        stopSending(link, after: recovery.createFailed ? .createItem : .updateItem)
+        notice = nil
+        error = recovery.failure.padMessage
         return false
     }
 
@@ -339,7 +357,8 @@ extension PadDocument {
         link.sent = nil
         if error == PadMarfaProblem.refused.message || error == PadMarfaProblem.needsUpdate.message { error = nil }
         if keepsInMarfa {
-            scheduleMarfaSend()
+            // During a quit the pad may show text the person just discarded; a canceled quit sends what it shows then.
+            if workspace?.isQuitting != true { scheduleMarfaSend() }
         } else if !link.rejoining {
             marfaLink = nil
         }
@@ -388,14 +407,16 @@ extension PadDocument {
         case .save, .cancel:
             return false
         case .discard where question == .saveEdits:
-            // Only the edits go: the draft stays on disk as it is.
+            // Only the edits go: the draft stays on disk as it is, with its name.
             text = draft.text
+            pendingName = Self.shownName(of: draft)
             reloadEditor()
             return true
         case .discard:
             // The window shows none of the discarded text, in case a later window cancels the quit.
             forgetRecoveredDraft(because: .discarded)
             text = savedText
+            pendingName = nil
             error = nil
             reloadEditor()
             return true
@@ -458,6 +479,8 @@ extension PadDocument {
             marfa?.settle(replaced, because: .sentAgain)
             await marfa?.recoveriesFinished()
         }
+        // Marfa may have refused a write while the save waited, which the pad now says instead.
+        guard marfaLink?.refused != true else { return }
         error = nil
         notice = "Saved to Marfa"
     }
@@ -509,8 +532,10 @@ extension PadDocument {
                     return true
                 }
             }
-            link.sent = snapshot
             marfa.drainSoon()
+            // A write Marfa didn't take, heard during a read, left the pad refused: it stays unsaved until Save.
+            guard !link.refused else { return true }
+            link.sent = snapshot
             if link === marfaLink, keepsInMarfa { savedText = snapshot.body }
             return true
         } catch {

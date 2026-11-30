@@ -123,16 +123,17 @@ extension PadDocument {
 
     /// Applies the clear time to the hidden quick pad. A saved file stays on disk and a saved file with unsaved
     /// edits never clears. The first unsaved draft that would clear is kept instead, and the result is the alert
-    /// that explains, once, how drafts clear. A draft kept in Marfa clears once the copy holds its text, never before:
-    /// PadPad sends it, and opens it again if Marfa doesn't take it.
+    /// that explains, once, how drafts clear. Clearing lets go of the pad's Marfa writes, so a pad linked to an item
+    /// clears only as `marfaLetsClear` allows, whether or not it looks unsaved, and writes Marfa didn't take keep any
+    /// pad until a draft of its own shows their text or the person decides.
     func clearIfExpired(now: Date) -> PadAlert? {
         if isReusable(at: now) || (url != nil && isDirty) { return nil }
-        // Text the copy doesn't hold, refused or never queued, stays until it does. Text of writes Marfa didn't take
-        // stays until a draft of its own shows it.
-        if isDirty, keepsInMarfa || marfaLink?.failed.isEmpty == false { return nil }
-        if keepsInMarfa, marfaLink?.itemID != nil {
+        if marfaLink?.failed.isEmpty == false { return nil }
+        if keepsInMarfa {
+            guard marfaLetsClear else { return nil }
+            let kept = marfaLink?.itemID != nil
             resetDocument()
-            guard !drafts.explainedClearing else { return nil }
+            guard kept, !drafts.explainedClearing else { return nil }
             drafts.explainedClearing = true
             return .draftSentToMarfa(clearing: drafts.clearingDescription)
         }

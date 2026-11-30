@@ -916,6 +916,205 @@ import Testing
         #expect(relaunched.recovered.map(\.text) == ["renamed before a quit"])
     }
 
+    /// Types `text` and lets the pause queue it, then returns the update the pad queued.
+    private func queueUpdate(_ text: String, in fixture: MarfaFixture) async throws -> QueuedWrite {
+        fixture.pad.text = text
+        fixture.pause.fire()
+        await fixture.idle()
+        return try #require(fixture.fake.writes.last { $0.kind == .updateItem })
+    }
+
+    /// Refuses `write` while the next send reads the pad's item, and lets the pad hear it before the read returns.
+    private func refuseDuringTheNextRead(_ write: QueuedWrite, in fixture: MarfaFixture) {
+        fixture.reads.after = { _ in
+            fixture.reads.after = nil
+            fixture.fake.verdict = { $0.id == write.id ? Self.refused : nil }
+            try await fixture.drain()
+            try await waitUntil("the pad to stop sending") {
+                fixture.pad.marfaLink?.refused == true && fixture.pad.marfaLink?.failed.contains(write.id) == true
+            }
+        }
+    }
+
+    /// Closes the pad and shows it after its time away.
+    private func clearAfterExpiry(_ pad: PadDocument) {
+        pad.drafts.explainedClearing = true
+        pad.close(now: Self.start)
+        pad.showCurrent(now: Self.start.addingTimeInterval(901))
+    }
+
+    /// A typing send waits on the item read while Marfa refuses an earlier write. The send still queues the text, but
+    /// the pad stays unsaved, and once Marfa refuses that write too, the pad keeps its text through its time away.
+    @Test func aRefusalDuringATypingSendLeavesThePadUnsavedAndUncleared() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        _ = try await fixture.createSent("Trip")
+        fixture.fake.verdict = { _ in nil }
+        let first = try await queueUpdate("Trip\none", in: fixture)
+        refuseDuringTheNextRead(first, in: fixture)
+        let second = try await queueUpdate("Trip\none\ntwo", in: fixture)
+        try #require(second.id != first.id)
+        #expect(pad.marfaLink?.refused == true)
+        #expect(pad.isDirty)
+        fixture.fake.verdict = { _ in Self.refused }
+        try await fixture.drain()
+        try await fixture.heard(second.id)
+        await fixture.library.recoveriesFinished()
+        #expect(pad.isDirty)
+        #expect(pad.error == PadMarfaProblem.refused.message)
+        clearAfterExpiry(pad)
+        #expect(pad.text == "Trip\none\ntwo")
+        #expect(try await fixture.queued().contains { $0.id == second.id })
+        #expect(fixture.recovered.isEmpty)
+    }
+
+    /// Save on a refused pad waits on the item read while Marfa refuses a write that was still unanswered. The pad
+    /// stays refused and unsaved, says so instead of confirming, and keeps its text through its time away.
+    @Test func aRefusalDuringSaveKeepsThePadRefusedUnconfirmedAndUncleared() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        _ = try await fixture.createSent("Trip")
+        fixture.fake.verdict = { _ in nil }
+        let first = try await queueUpdate("Trip\none", in: fixture)
+        let second = try await queueUpdate("Trip\none\ntwo", in: fixture)
+        fixture.fake.verdict = { $0.id == first.id ? Self.refused : nil }
+        try await fixture.drain()
+        try await fixture.heard(first.id)
+        await fixture.library.recoveriesFinished()
+        try #require(pad.marfaLink?.refused == true)
+        try #require(pad.marfaLink?.failed.contains(second.id) == false)
+        refuseDuringTheNextRead(second, in: fixture)
+        await pad.saveToMarfa()
+        await fixture.idle()
+        let resend = try #require(fixture.fake.writes.last { $0.kind == .updateItem })
+        try #require(resend.id != second.id)
+        #expect(pad.marfaLink?.refused == true)
+        #expect(pad.isDirty)
+        #expect(pad.error == PadMarfaProblem.refused.message)
+        #expect(pad.notice != "Saved to Marfa")
+        fixture.fake.verdict = { _ in Self.refused }
+        try await fixture.drain()
+        try await fixture.heard(resend.id)
+        await fixture.library.recoveriesFinished()
+        #expect(pad.isDirty)
+        clearAfterExpiry(pad)
+        #expect(pad.text == "Trip\none\ntwo")
+        #expect(fixture.recovered.isEmpty)
+    }
+
+    /// Clearing lets go of the pad's writes, so writes Marfa didn't take keep the pad whether or not it looks saved.
+    @Test func aPadHoldingWritesMarfaDidNotTakeNeverClearsEvenWhenItLooksSaved() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let refused = try await refuseAnEdit(in: fixture)
+        pad.savedText = pad.text
+        clearAfterExpiry(pad)
+        #expect(pad.text == "kept\nrefused words")
+        #expect(pad.marfaLink?.failed.contains(refused.id) == true)
+        #expect(try await fixture.queued().contains { $0.id == refused.id })
+    }
+
+    /// The person takes back an edit while its send waits on the item read, so the pad looks saved, and the pad comes
+    /// back after its time away. It doesn't clear while the send is on its way.
+    @Test func aPadDoesNotClearWhileASendIsOnItsWay() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip")
+        let document = pad.documentID
+        fixture.reads.after = { _ in
+            fixture.reads.after = nil
+            pad.text = "Trip"
+            clearAfterExpiry(pad)
+        }
+        pad.text = "Trip\nmore"
+        fixture.pause.fire()
+        await fixture.idle()
+        #expect(pad.documentID == document)
+        #expect(pad.text == "Trip")
+        #expect(pad.marfaLink?.itemID == id)
+    }
+
+    /// A recovered draft whose first line is its title is discarded at a quit, and a later window cancels the quit.
+    @Test func aCanceledQuitAfterDiscardingADraftNotOnDiskShowsNoneOfItsName() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        try breakRecoveredDrafts(in: fixture)
+        _ = try await recoverRefused("Trip notes\nthe first line is the title", in: fixture)
+        let draft = try #require(fixture.recovered.first)
+        try #require(draft.pendingName == "Trip notes")
+        draft.resolveUnsavedChanges = { .discard }
+        try openFileThatCancelsTheQuit(in: fixture)
+        #expect(await fixture.workspace.prepareToTerminate() == false)
+        #expect(draft.text.isEmpty)
+        #expect(draft.pendingName == nil)
+    }
+
+    /// A renamed and edited draft on disk can't be written at a quit, and the person discards the changes. The draft
+    /// shows the text and name its file holds if a later window cancels the quit.
+    @Test func discardingChangesAtAQuitBringsBackTheDraftsName() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        _ = try await recoverRefused("Trip notes\nthe first line is the title", in: fixture)
+        let draft = try #require(fixture.recovered.first)
+        try #require(draft.recoveredDraftOnDisk)
+        try #require(draft.rename(to: "Other name"))
+        draft.text = "Trip notes\nthe first line is the title, edited"
+        try FileManager.default.removeItem(at: fixture.workspace.recoveredDrafts.folder)
+        try breakRecoveredDrafts(in: fixture)
+        try #require(draft.recoveredDraftQuitQuestion == .saveEdits)
+        draft.resolveUnsavedChanges = { .discard }
+        try openFileThatCancelsTheQuit(in: fixture)
+        #expect(await fixture.workspace.prepareToTerminate() == false)
+        #expect(draft.text == "Trip notes\nthe first line is the title")
+        #expect(draft.pendingName == "Trip notes")
+    }
+
+    /// The quick pad holds writes Marfa refused, whose text a recovered draft not on disk also shows, with Marfa on.
+    /// The person discards both at a quit, and a later window cancels it. Nothing sends the blank over the item.
+    @Test func aCanceledQuitNeverSendsADiscardedPadOverItsItem() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let refused = try await refuseAnEdit(in: fixture)
+        let id = try #require(pad.marfaLink?.itemID)
+        try breakRecoveredDrafts(in: fixture)
+        try await turnOff(fixture)
+        let draft = try #require(fixture.recovered.first)
+        try #require(!draft.recoveredDraftOnDisk)
+        fixture.fake.verdict = { _ in .accepted }
+        fixture.settings.destination = .feed
+        await fixture.library.switching?.value
+        try await waitUntil("the copy to hydrate") { fixture.library.hasHydrated }
+        await fixture.library.recoveriesFinished()
+        await fixture.idle()
+        try #require(pad.keepsInMarfa)
+        try #require(pad.marfaLink?.failed.contains(refused.id) == true)
+        pad.resolveUnsavedChanges = { .discard }
+        draft.resolveUnsavedChanges = { .discard }
+        try openFileThatCancelsTheQuit(in: fixture)
+        #expect(await fixture.workspace.prepareToTerminate() == false)
+        #expect(pad.text.isEmpty)
+        if fixture.pause.isWaiting { fixture.pause.fire() }
+        await fixture.idle()
+        try await fixture.drain()
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "kept")
+        #expect(!fixture.updates(on: id).contains { $0.body["properties"]?.object?["body"]?.string == "" })
+    }
+
+    /// Opens a file with unsaved edits whose window cancels a quit.
+    private func openFileThatCancelsTheQuit(in fixture: MarfaFixture) throws {
+        let file = fixture.root.appending(path: "Open.md")
+        try "open file".write(to: file, atomically: true, encoding: .utf8)
+        fixture.workspace.open(file)
+        let window = try #require(fixture.workspace.documents.first { $0.url == file })
+        window.text = "open file, unsaved"
+        window.resolveUnsavedChanges = { .cancel }
+    }
+
     @Test func theClearingAlertSaysPadPadSendsTheDraftAndBringsItBack() {
         let alert = PadAlert.draftSentToMarfa(clearing: "after 15 minutes")
         #expect(alert.message == "PadPad sends your last draft to Marfa and opens it again if Marfa doesn’t take it.")

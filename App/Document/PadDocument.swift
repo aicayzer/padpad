@@ -78,6 +78,8 @@ final class PadDocument {
     @ObservationIgnored var marfaPause: any PadTypingPause = PadTimedPause()
     /// The last send or read in the chain each Marfa step waits its turn in.
     @ObservationIgnored var marfaSending: Task<Bool, Never>?
+    /// Sends queued in that chain that haven't finished. The pad doesn't clear while one is on its way.
+    @ObservationIgnored var marfaSendsInFlight = 0
     /// For a draft opened with text Marfa didn't take, the draft as `PadRecoveredDrafts` keeps it on disk until the
     /// person saves it as a file or discards it.
     @ObservationIgnored var recoveredDraft: PadRecoveredDraft?

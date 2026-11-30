@@ -23,6 +23,8 @@ final class PadWorkspace {
     private(set) var isTransitioning = false
     /// PadPad agreed to quit, so nothing new opens.
     private(set) var isTerminating = false
+    /// PadPad is asking each window whether it may quit.
+    private(set) var isQuitting = false
     private(set) var resetError: String?
     private let presentAlert: PadAlert.Presenter?
 
@@ -237,8 +239,12 @@ final class PadWorkspace {
     func prepareToTerminate() async -> Bool {
         guard !isTransitioning else { return false }
         isTransitioning = true
+        isQuitting = true
         defer {
             isTransitioning = false
+            isQuitting = false
+            // A canceled quit sends what the quick pad shows now, if a discarded draft held its text until then.
+            if !isTerminating, quickPad.isDirty { quickPad.scheduleMarfaSend() }
             marfa.recoverSoon()
         }
         // Capture every editor before allowing a destructive decision in any window.

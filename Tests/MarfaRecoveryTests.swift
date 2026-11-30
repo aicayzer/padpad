@@ -1105,6 +1105,204 @@ import Testing
         #expect(!fixture.updates(on: id).contains { $0.body["properties"]?.object?["body"]?.string == "" })
     }
 
+    /// The body of a pad's write, if it carries one.
+    private func body(of write: QueuedWrite?) -> String? {
+        write?.body["properties"]?.object?["body"]?.string
+    }
+
+    /// Marfa answers the pad's first edit with a copy the copy hasn't read yet, and refuses the next edit to the item
+    /// the pad left. That edit carries the only copy of the pad's text, so it stays in the queue and the pad doesn't
+    /// clear, until the pad sends its text to Marfa's copy.
+    @Test func aRefusalAfterAConflictKeepsTheEditUntilThePadSendsToMarfasCopy() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let copy = try await fixture.serverItem("edit 1")
+        fixture.reads.hidden = [copy]
+        let id = try await fixture.createSent("mine")
+        fixture.fake.verdict = { _ in nil }
+        let first = try await queueUpdate("edit 1", in: fixture)
+        let second = try await queueUpdate("edit 2", in: fixture)
+        fixture.fake.verdict = { $0.id == first.id ? .conflicted(siblingId: copy, fields: ["body"]) : Self.refused }
+        try await fixture.drain()
+        try await fixture.heard(second.id)
+        await fixture.library.recoveriesFinished()
+        await fixture.idle()
+        #expect(pad.marfaLink?.itemID == copy)
+        #expect(!fixture.settings.settledWrites.contains(second.id))
+        pad.drafts.explainedClearing = true
+        pad.close(now: Self.start)
+        await fixture.idle()
+        pad.showCurrent(now: Self.start.addingTimeInterval(901))
+        #expect(pad.text == "edit 2")
+        #expect(fixture.recovered.isEmpty)
+        await fixture.library.recoveriesFinished()
+        #expect(try await fixture.queued().contains { $0.id == second.id })
+        #expect(fixture.updates(on: id).count == 2)
+        // Once the copy reads Marfa's copy, the pad sends its text there, and the refused edit can go.
+        fixture.fake.verdict = { _ in .accepted }
+        fixture.reads.hidden = []
+        fixture.fake.send(Change(origin: .server(event: "item.created", cursor: "2"), itemId: copy, edgeId: nil))
+        try await waitUntil("the pad to adopt Marfa's copy") { pad.marfaLink?.awaitingCopy == false }
+        if fixture.pause.isWaiting { fixture.pause.fire() }
+        await fixture.idle()
+        #expect(body(of: fixture.updates(on: copy).last) == "edit 2")
+        await fixture.library.recoveriesFinished()
+        #expect(try await fixture.queued().contains { $0.id == second.id } == false)
+    }
+
+    /// The pad follows Marfa's copy, which the copy hasn't read yet, and the person saves. While Save reads the copy,
+    /// Marfa refuses the edit to the item the pad left, and the save writes nothing. The edit carries the only copy of
+    /// the pad's text in the queue, so it stays until the pad sends its text to Marfa's copy.
+    @Test func aRefusalHeardDuringSaveKeepsTheEditUntilThePadSendsToMarfasCopy() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let copy = try await fixture.serverItem("edit 1")
+        fixture.reads.hidden = [copy]
+        _ = try await fixture.createSent("mine")
+        fixture.fake.verdict = { _ in nil }
+        let first = try await queueUpdate("edit 1", in: fixture)
+        let second = try await queueUpdate("edit 2", in: fixture)
+        fixture.fake.verdict = { $0.id == first.id ? .conflicted(siblingId: copy, fields: ["body"]) : nil }
+        try await fixture.drain()
+        try await fixture.heard(first.id)
+        await fixture.idle()
+        try #require(pad.marfaLink?.itemID == copy)
+        fixture.reads.before = { id in
+            guard id == copy else { return }
+            fixture.reads.before = nil
+            fixture.fake.verdict = { $0.id == second.id ? Self.refused : nil }
+            try await fixture.drain()
+            try await waitUntil("the pad to hear the refused edit") { fixture.answers.contains(second.id) }
+            await fixture.library.recoveriesFinished()
+        }
+        await pad.saveToMarfa()
+        await fixture.idle()
+        await fixture.library.recoveriesFinished()
+        #expect(!fixture.settings.settledWrites.contains(second.id))
+        #expect(try await fixture.queued().contains { $0.id == second.id })
+        #expect(pad.text == "edit 2")
+        #expect(pad.notice != "Saved to Marfa")
+        // Once the copy reads Marfa's copy, the pad sends its text there, and the refused edit can go.
+        fixture.fake.verdict = { _ in .accepted }
+        fixture.reads.hidden = []
+        fixture.fake.send(Change(origin: .server(event: "item.created", cursor: "2"), itemId: copy, edgeId: nil))
+        try await waitUntil("the pad to adopt Marfa's copy") { pad.marfaLink?.awaitingCopy == false }
+        if fixture.pause.isWaiting { fixture.pause.fire() }
+        await fixture.idle()
+        #expect(body(of: fixture.updates(on: copy).last) == "edit 2")
+        await fixture.library.recoveriesFinished()
+        #expect(try await fixture.queued().contains { $0.id == second.id } == false)
+    }
+
+    /// Marfa refuses the pad's first write before the pad learns of it, and a look through the queue runs then. The
+    /// refusal is still the pad's: the pad says Marfa didn't take it, and no draft of its own opens with the same text.
+    @Test func aRefusalHeardBeforeThePadLearnsOfItsWriteIsThePads() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        fixture.reads.writeAfter = { write in
+            fixture.reads.writeAfter = nil
+            fixture.fake.verdict = { _ in Self.refused }
+            try await fixture.drain()
+            try await waitUntil("the pad to hear the refusal") { fixture.answers.contains(write.id) }
+            await fixture.library.recoveriesFinished()
+        }
+        pad.text = "Trip"
+        fixture.pause.fire()
+        await fixture.idle()
+        await fixture.library.recoveriesFinished()
+        #expect(fixture.recovered.isEmpty)
+        #expect(pad.marfaLink?.refused == true)
+        #expect(pad.error == PadMarfaProblem.refused.message)
+        #expect(pad.text == "Trip")
+    }
+
+    /// A rename changes the item's title, so it is sent after the pause like typing.
+    @Test func renamingAPadKeptInMarfaSendsTheName() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip\nbody")
+        #expect(pad.rename(to: "Holiday"))
+        #expect(fixture.pause.isWaiting)
+        fixture.pause.fire()
+        await fixture.idle()
+        #expect(fixture.updates(on: id).last?.body["properties"]?.object?["title"]?.string == "Holiday")
+    }
+
+    /// Hiding a pad renamed since its last send queues the name, even though its text didn't change.
+    @Test func hidingARenamedPadSendsTheName() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip\nbody")
+        #expect(pad.rename(to: "Holiday"))
+        fixture.pause.cancel()
+        pad.close(now: Self.start)
+        await fixture.idle()
+        #expect(fixture.updates(on: id).last?.body["properties"]?.object?["title"]?.string == "Holiday")
+    }
+
+    /// Text typed just before Marfa turns Off is queued before the copy closes, so it reaches the item.
+    @Test func turningMarfaOffSendsTheTextTypedJustBefore() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip")
+        pad.text = "Trip\ntyped just before Off"
+        try #require(fixture.pause.isWaiting)
+        try await turnOff(fixture)
+        #expect(body(of: fixture.updates(on: id).last) == "Trip\ntyped just before Off")
+        #expect(!pad.keepsInMarfa)
+        #expect(!fixture.pause.isWaiting)
+    }
+
+    /// A renamed pad whose create Marfa refused is emptied by Discard at a quit. It starts over: no name, no error.
+    @Test func discardingARefusedRenamedPadAtAQuitStartsItOver() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        fixture.fake.verdict = { _ in Self.refused }
+        pad.text = "Trip"
+        try #require(pad.rename(to: "Holiday"))
+        fixture.pause.fire()
+        await fixture.idle()
+        try await fixture.drain()
+        try await waitUntil("the pad to stop sending") { pad.marfaLink?.refused == true }
+        await fixture.library.recoveriesFinished()
+        try #require(pad.error == PadMarfaProblem.refused.message)
+        pad.resolveUnsavedChanges = { .discard }
+        #expect(await fixture.workspace.prepareToTerminate())
+        #expect(pad.text.isEmpty)
+        #expect(pad.pendingName == nil)
+        #expect(pad.error == nil)
+        #expect(pad.marfaLink == nil)
+    }
+
+    /// Discard at a quit puts back the text the pad showed when it last sent. Nothing is sent while PadPad quits.
+    @Test func nothingIsScheduledToSendDuringAQuit() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let copy = try await fixture.serverItem("edit 1")
+        fixture.reads.hidden = [copy]
+        _ = try await fixture.createSent("mine")
+        fixture.fake.verdict = { $0.kind == .updateItem ? .conflicted(siblingId: copy, fields: ["body"]) : .accepted }
+        _ = try await queueUpdate("edit 1", in: fixture)
+        try await fixture.drain()
+        try await waitUntil("the pad to follow Marfa's copy") { pad.marfaLink?.itemID == copy }
+        await fixture.idle()
+        pad.text = "edit 2"
+        pad.resolveUnsavedChanges = { .discard }
+        #expect(await fixture.workspace.prepareToTerminate())
+        #expect(pad.text == "edit 1")
+        #expect(!fixture.pause.isWaiting)
+        await fixture.idle()
+        #expect(fixture.updates(on: copy).isEmpty)
+    }
+
     /// Opens a file with unsaved edits whose window cancels a quit.
     private func openFileThatCancelsTheQuit(in fixture: MarfaFixture) throws {
         let file = fixture.root.appending(path: "Open.md")

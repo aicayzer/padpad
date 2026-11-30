@@ -161,6 +161,52 @@ enum PadMarfaRelease: CaseIterable {
     case discarded
 }
 
+/// The title and text an item holds as far as a pad's writes say. Nil for a field no write set.
+struct PadMarfaFields {
+    var title: String?
+    var body: String?
+
+    init(title: String? = nil, body: String? = nil) {
+        self.title = title
+        self.body = body
+    }
+
+    init(_ text: PadMarfaText) {
+        self.init(title: text.title, body: text.body)
+    }
+
+    /// What a pad's write sets. An edit sets only what changed; a create sets every field, a missing one to empty.
+    init(_ write: QueuedWrite, fields: (title: String, body: String)) {
+        let properties = write.body["properties"]?.object
+        let cleared = write.body["clear_properties"]?.array?.contains { $0.string == fields.title } == true
+        title = cleared ? "" : properties?[fields.title]?.string
+        body = properties?[fields.body]?.string
+        if write.kind == .createItem {
+            title = title ?? ""
+            body = body ?? ""
+        }
+    }
+
+    mutating func take(_ other: PadMarfaFields) {
+        if let title = other.title { self.title = title }
+        if let body = other.body { self.body = body }
+    }
+
+    func taking(_ other: PadMarfaFields) -> PadMarfaFields {
+        var fields = self
+        fields.take(other)
+        return fields
+    }
+}
+
+/// A write a pad queues in the copy.
+enum PadMarfaWrite: Sendable {
+    case create(Draft)
+    case update(String, Edit)
+    /// An edit made on a version older than the one the copy holds, which the server merges.
+    case updateAsRead(String, Edit)
+}
+
 /// PadPad's one working copy of a Marfa: opened with the sign-in's server, hydrated with the granted types in the
 /// background, and followed while signed in. Writes land in the copy's queue at once and reach the server when it
 /// answers, so nothing waits on the network to type, close, clear or quit.
@@ -179,6 +225,10 @@ final class PadMarfaLibrary {
     typealias Reader = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> Item?
     /// Closes the copy. Tests keep the fake open, so it can be opened again.
     typealias Closer = @Sendable (_ copy: WorkingCopy) async -> Void
+    /// Reads every write the copy's queue holds.
+    typealias QueueReader = @Sendable (_ copy: WorkingCopy) async throws -> [QueuedWrite]
+    /// Queues a pad's write in the copy.
+    typealias Writer = @Sendable (_ copy: WorkingCopy, _ write: PadMarfaWrite) async throws -> QueuedWrite
 
     /// What a closed store holds that the server hasn't taken, and the removal that loses exactly that.
     struct Unsent: Sendable {
@@ -252,14 +302,16 @@ final class PadMarfaLibrary {
     @ObservationIgnored var onHydrate: (@MainActor () -> Void)?
     /// Called when pads stop being kept in Marfa, after a sign-out removed the copy or when the destination turns
     /// Off, so the open pad becomes a local draft. True when the copy stays, so the pad can go on in its item when
-    /// Marfa turns on again.
-    @ObservationIgnored var onLocalDraft: (@MainActor (_ keepsCopy: Bool) -> Void)?
+    /// Marfa turns on again. Turning Off waits for the task it returns, in which the pad queues its text before the
+    /// copy closes.
+    @ObservationIgnored var onLocalDraft: (@MainActor (_ keepsCopy: Bool) -> Task<Bool, Never>?)?
     /// Called once for each item whose writes Marfa didn't take, with their text. Returns why the writes may leave the
     /// queue once the text is shown somewhere, so the library settles them; nil leaves them for the next look.
     @ObservationIgnored var onFailure: (@MainActor (PadMarfaRecovery) -> PadMarfaRelease?)?
-    /// The writes whose text a window shows that no file on disk holds, such as a recovered draft whose file couldn't
-    /// be written. `settle(_:because:)` never lets them go.
-    @ObservationIgnored var textOnlyInMemory: (@MainActor () -> Set<String>)?
+    /// The writes among `settling` that hold the only copy of text a window shows: a recovered draft's whose file
+    /// couldn't be written, and the last unsettled writes that carry the quick pad's text when no other write carries it
+    /// or took it and no draft on disk holds it. `settle(_:because:)` never lets them go.
+    @ObservationIgnored var onlyCopies: (@MainActor (_ settling: Set<String>) -> Set<String>)?
 
     @ObservationIgnored private let opener: Opener
     @ObservationIgnored private let hydrator: Hydrator
@@ -267,6 +319,8 @@ final class PadMarfaLibrary {
     @ObservationIgnored private let releaser: Releaser
     @ObservationIgnored private let reader: Reader
     @ObservationIgnored private let closer: Closer
+    @ObservationIgnored private let queueReader: QueueReader
+    @ObservationIgnored private let writer: Writer
     @ObservationIgnored private let retryDelay: @Sendable (_ failures: Int) -> Duration
     @ObservationIgnored private let files: StoreFiles
     @ObservationIgnored private var opening: Task<WorkingCopy?, Never>?
@@ -287,6 +341,19 @@ final class PadMarfaLibrary {
     /// more after.
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     @ObservationIgnored private var recoversAgain = false
+    /// Writes on their way into the queue, and whether a look waits until none is.
+    @ObservationIgnored private var writing = 0
+    @ObservationIgnored private var recoversAfterWrite = false
+
+    /// The pads' writes as the copy last told them, each with the place it was queued in. Answers and reads of the
+    /// queue keep it up to date. A write the copy forgot stays while it is the latest Marfa took for some property of
+    /// its item, or while a later conflict made a copy from that item.
+    @ObservationIgnored private var mirror: [String: (write: QueuedWrite, order: Int)] = [:]
+    /// Answers heard before the pad learned of the write, applied once it does.
+    @ObservationIgnored private var early: [String: Verdict] = [:]
+    /// Text the copy held for an item when a pad took it from there, as another device's change.
+    @ObservationIgnored private var held: [String: (text: PadMarfaText, order: Int)] = [:]
+    @ObservationIgnored private var order = 0
 
     private enum InstanceMatch { case unknown, matches, differs }
     @ObservationIgnored private var following: [Task<Void, Never>] = []
@@ -315,6 +382,14 @@ final class PadMarfaLibrary {
          releaser: @escaping Releaser = { try await $0.queue.release($1) },
          reader: @escaping Reader = { try await $0.items.get($1) },
          closer: @escaping Closer = { await $0.close() },
+         queueReader: @escaping QueueReader = { try await $0.queue.all() },
+         writer: @escaping Writer = { copy, write in
+             switch write {
+             case .create(let draft): try await copy.items.create(draft)
+             case .update(let id, let edit): try await copy.items.update(id, edit)
+             case .updateAsRead(let id, let edit): try await copy.items.updateAsRead(id, edit)
+             }
+         },
          retryDelay: @escaping @Sendable (_ failures: Int) -> Duration = { .seconds(min(300, 5 << min($0, 6))) }) {
         self.settings = settings
         self.signIns = signIns
@@ -326,6 +401,8 @@ final class PadMarfaLibrary {
         self.releaser = releaser
         self.reader = reader
         self.closer = closer
+        self.queueReader = queueReader
+        self.writer = writer
         self.retryDelay = retryDelay
         settings.onDestinationChange = { [weak self] previous in self?.destinationChanged(from: previous) }
     }
@@ -424,10 +501,11 @@ final class PadMarfaLibrary {
     /// Turning Marfa on starts the library; turning it off stops following and sends only what the store kept.
     private func destinationChanged(from previous: PadMarfaDestination) {
         guard (previous == .off) != (settings.destination == .off) else { return }
-        if settings.destination == .off { onLocalDraft?(true) }
+        let leaving = settings.destination == .off ? onLocalDraft?(true) : nil
         let earlier = switching
         switching = Task { [weak self] in
             await earlier?.value
+            _ = await leaving?.value
             await self?.restart()
         }
     }
@@ -649,6 +727,7 @@ final class PadMarfaLibrary {
     /// A failure is never forgotten here: the look through the queue shows its text again first.
     private func answered(_ answers: [PadMarfaAnswer]) -> [String] {
         guard !answers.isEmpty else { return [] }
+        for answer in answers { if let verdict = answer.verdict { record(verdict, for: answer.id) } }
         let failed = Set(answers.filter { failure(of: $0.verdict) != nil }.map(\.id))
         let forget = (onAnswers?(answers) ?? []).filter { !failed.contains($0) }
         if !failed.isEmpty { recoverSoon() }
@@ -665,19 +744,15 @@ final class PadMarfaLibrary {
 
     /// The one way a write Marfa didn't take leaves the queue, the look through the queue included: its text is safe
     /// elsewhere, as `reason` says at each call, so it goes once Marfa stops trying it, and is never shown again. Kept
-    /// across launches. A write whose text a window shows only in memory stays, whatever the reason, until that text is
-    /// on disk or the person decides in that window.
-    func settle(_ writes: Set<String>, because reason: PadMarfaRelease) {
-        if !admit(writes) { return }
-        recoverSoon()
-    }
-
-    /// Adds to the settled writes those whose text isn't shown only in memory. False when it added none.
-    private func admit(_ writes: Set<String>) -> Bool {
-        let settling = writes.subtracting(textOnlyInMemory?() ?? [])
-        guard !settling.isEmpty else { return false }
+    /// across launches. A write that holds the only copy of text a window shows stays, whatever the reason, as
+    /// `onlyCopies` says. Returns the writes it settled.
+    @discardableResult
+    func settle(_ writes: Set<String>, because reason: PadMarfaRelease) -> Set<String> {
+        let settling = writes.subtracting(onlyCopies?(writes) ?? [])
+        guard !settling.isEmpty else { return [] }
         settings.settledWrites.formUnion(settling)
-        return true
+        recoverSoon()
+        return settling
     }
 
     /// The settled writes in `writes` that never go to the server: one Marfa answered without taking that stays in the
@@ -737,7 +812,7 @@ final class PadMarfaLibrary {
     private func recover(in copy: WorkingCopy) async {
         guard onFailure != nil else { return }
         let known = settings.settledWrites
-        guard let writes = try? await copy.queue.all() else { return }
+        guard let writes = try? await queuedWrites(in: copy) else { return }
         let gone = known.subtracting(writes.map(\.id))
         if !gone.isEmpty { settings.settledWrites.subtract(gone) }
         var keys: [String] = []
@@ -755,6 +830,12 @@ final class PadMarfaLibrary {
         }
         for key in keys {
             guard let group = groups[key], let recovery = await recovery(of: group, in: copy) else { continue }
+            // A pad learns of its write only once the write is queued, so writes Marfa answered before then would look
+            // like no pad's. The look runs again once no write is on its way into the queue.
+            guard writing == 0 else {
+                recoversAfterWrite = true
+                return
+            }
             guard let onFailure, settings.settledWrites.isDisjoint(with: recovery.writes) else { continue }
             if let reason = onFailure(recovery) { settle(recovery.writes, because: reason) }
         }
@@ -815,6 +896,158 @@ final class PadMarfaLibrary {
     /// The item as the copy holds it.
     func item(_ id: String, in copy: WorkingCopy) async throws -> Item? {
         try await reader(copy, id)
+    }
+
+    /// Every write the copy's queue holds. Brings what the library knows of the pads' writes up to date.
+    func queuedWrites(in copy: WorkingCopy) async throws -> [QueuedWrite] {
+        let start = order
+        let writes = try await queueReader(copy)
+        refresh(from: writes, readSince: start)
+        return writes
+    }
+
+    /// Queues a pad's write in the copy, and remembers what it carries.
+    func queue(_ write: PadMarfaWrite, in copy: WorkingCopy) async throws -> QueuedWrite {
+        writing += 1
+        defer {
+            writing -= 1
+            if writing == 0, recoversAfterWrite {
+                recoversAfterWrite = false
+                recoverSoon()
+            }
+        }
+        var queued = try await writer(copy, write)
+        order += 1
+        if let verdict = early.removeValue(forKey: queued.id) { queued.verdict = verdict }
+        mirror[queued.id] = (queued, order)
+        return queued
+    }
+
+    /// The copy held `text` for `item` when a pad took it from there.
+    func hold(_ text: PadMarfaText, on item: String) {
+        order += 1
+        held[item] = (text, order)
+    }
+
+    /// The title and text that are safe for `item`, from the copy's queue and Marfa's answers, never from what a pad
+    /// remembers sending. Of `writes`, in the order they were queued, a write counts while it is unanswered or blocked
+    /// and may still reach Marfa, unless it is in `excluding`, and once Marfa took it. A write that conflicted counts
+    /// for the copy the server kept its text in, which holds the item as that write left it. Text a pad took from the
+    /// copy counts too. Each field is the one the latest counting write that carries it left, since an edit carries
+    /// only what changed. Nil while either field isn't known.
+    func latest(on item: String, among writes: Set<String>, excluding: Set<String> = [],
+                fields: (title: String, body: String)) -> PadMarfaText? {
+        let found = safeFields(on: item, among: writes, excluding: excluding, fields: fields)
+        guard let title = found.title, let body = found.body else { return nil }
+        return PadMarfaText(title: title, body: body)
+    }
+
+    /// The fields a pad's write sets, if the library knows the write.
+    func carried(by write: String, fields: (title: String, body: String)) -> PadMarfaFields? {
+        mirror[write].map { PadMarfaFields($0.write, fields: fields) }
+    }
+
+    /// Each field `latest(on:among:excluding:fields:)` reads, nil while no counting write set it.
+    func safeFields(on item: String, among writes: Set<String>, excluding: Set<String> = [],
+                    fields: (title: String, body: String)) -> PadMarfaFields {
+        let settled = settings.settledWrites
+        var steps: [(order: Int, apply: (inout [String: PadMarfaFields]) -> Void)] = held.map { id, entry in
+            (entry.order, { $0[id] = PadMarfaFields(entry.text) })
+        }
+        for id in writes {
+            guard let (write, place) = mirror[id], let target = write.itemId else { continue }
+            let carried = PadMarfaFields(write, fields: fields)
+            switch write.verdict {
+            case .accepted?, .merged?:
+                steps.append((place, { $0[target, default: PadMarfaFields()].take(carried) }))
+            case .conflicted(let copy?, _, _)?:
+                steps.append((place, { $0[copy] = $0[target, default: PadMarfaFields()].taking(carried) }))
+            case nil, .blocked?:
+                guard !excluding.contains(id), !settled.contains(id),
+                      PadMarfaFailure(write.verdict, instanceDiffers: instance == .differs) == nil else { continue }
+                steps.append((place, { $0[target, default: PadMarfaFields()].take(carried) }))
+            default:
+                continue
+            }
+        }
+        var items: [String: PadMarfaFields] = [:]
+        for step in steps.sorted(by: { $0.order < $1.order }) { step.apply(&items) }
+        return items[item] ?? PadMarfaFields()
+    }
+
+    /// Notes an answer. An answer that settled a write stands.
+    private func record(_ verdict: Verdict, for id: String) {
+        if var entry = mirror[id] {
+            guard !Self.isSettled(entry.write.verdict) else { return }
+            entry.write.verdict = verdict
+            mirror[id] = entry
+        } else {
+            early[id] = verdict
+        }
+    }
+
+    /// Takes the answers a read of the queue shows. A write that left the queue goes, unless it was queued during the
+    /// read or is the latest Marfa took for its item.
+    private func refresh(from writes: [QueuedWrite], readSince start: Int) {
+        let present = Set(writes.map(\.id))
+        for write in writes {
+            if mirror[write.id] != nil {
+                if let verdict = write.verdict { record(verdict, for: write.id) }
+            } else if let verdict = write.verdict {
+                early[write.id] = verdict
+            }
+        }
+        early = early.filter { present.contains($0.key) }
+        // A copy a conflict made starts from the item as the writes before the conflict left it.
+        var lastConflict: [String: Int] = [:]
+        for entry in mirror.values {
+            guard case .conflicted(_?, _, _)? = entry.write.verdict, let from = entry.write.itemId else { continue }
+            lastConflict[from] = max(lastConflict[from] ?? 0, entry.order)
+        }
+        let gone = mirror.filter { !present.contains($0.key) && $0.value.order <= start }
+        var later: [String: [Set<String>?]] = [:]
+        for (id, entry) in gone.sorted(by: { $0.value.order > $1.value.order }) {
+            guard let target = Self.taken(entry.write) else {
+                mirror[id] = nil
+                continue
+            }
+            let keys = Self.keys(of: entry.write)
+            let covered = later[target, default: []].contains { other in
+                guard let other else { return true }
+                return keys.map { $0.isSubset(of: other) } ?? false
+            }
+            if covered, (lastConflict[target] ?? 0) < entry.order {
+                mirror[id] = nil
+            } else {
+                later[target, default: []].append(keys)
+            }
+        }
+    }
+
+    /// The properties a write that Marfa took set on its item, or nil when it set all of them: a create, and a write
+    /// that conflicted, whose copy holds the whole item.
+    private static func keys(of write: QueuedWrite) -> Set<String>? {
+        if write.kind == .createItem { return nil }
+        if case .conflicted? = write.verdict { return nil }
+        let set = (write.body["properties"]?.object?.members ?? []).map(\.key)
+        let cleared = (write.body["clear_properties"]?.array ?? []).compactMap(\.string)
+        return Set(set + cleared)
+    }
+
+    /// The item a write put its text in, if Marfa took it.
+    private static func taken(_ write: QueuedWrite) -> String? {
+        switch write.verdict {
+        case .accepted?, .merged?: write.itemId
+        case .conflicted(let sibling?, _, _)?: sibling
+        default: nil
+        }
+    }
+
+    private static func isSettled(_ verdict: Verdict?) -> Bool {
+        switch verdict {
+        case nil, .blocked?: false
+        default: true
+        }
     }
 
     /// The fields a type keeps its title and text in, from the catalog, else Marfa's usual names.
@@ -882,7 +1115,10 @@ final class PadMarfaLibrary {
             problem = PadMarfaProblem(error) ?? .unavailable
             return .failed
         }
-        onLocalDraft?(false)
+        mirror = [:]
+        early = [:]
+        held = [:]
+        _ = onLocalDraft?(false)
         settings.forgetCopy()
         problem = nil
         return .signedOut

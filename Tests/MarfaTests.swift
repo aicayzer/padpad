@@ -1459,12 +1459,36 @@ final class ScriptedReads {
     var after: (@MainActor (_ id: String) async throws -> Void)?
     /// Items the copy answers as not held, as before it read a copy the server made.
     var hidden: Set<String> = []
+    /// Runs after the library read the copy's queue, before it acts on what it read.
+    var queueAfter: (@MainActor () async throws -> Void)?
+    /// Runs before a pad's write is queued. Throwing stops the write.
+    var writeBefore: (@MainActor (PadMarfaWrite) async throws -> Void)?
+    /// Runs after a pad's write is queued, before the pad learns of it.
+    var writeAfter: (@MainActor (QueuedWrite) async throws -> Void)?
 
     func read(_ id: String, in copy: WorkingCopy) async throws -> Item? {
         try await before?(id)
         let row = hidden.contains(id) ? nil : try await copy.items.get(id)
         try await after?(id)
         return row
+    }
+
+    func readQueue(of copy: WorkingCopy) async throws -> [QueuedWrite] {
+        let writes = try await copy.queue.all()
+        try await queueAfter?()
+        return writes
+    }
+
+    func queue(_ write: PadMarfaWrite, in copy: WorkingCopy) async throws -> QueuedWrite {
+        try await writeBefore?(write)
+        let queued: QueuedWrite
+        switch write {
+        case .create(let draft): queued = try await copy.items.create(draft)
+        case .update(let id, let edit): queued = try await copy.items.update(id, edit)
+        case .updateAsRead(let id, let edit): queued = try await copy.items.updateAsRead(id, edit)
+        }
+        try await writeAfter?(queued)
+        return queued
     }
 }
 
@@ -1616,6 +1640,8 @@ struct MarfaFixture {
                                   },
                                   reader: { copy, id in try await reads.read(id, in: copy) },
                                   closer: { copy in if !reopens { await copy.close() } },
+                                  queueReader: { copy in try await reads.readQueue(of: copy) },
+                                  writer: { copy, write in try await reads.queue(write, in: copy) },
                                   retryDelay: { _ in .zero })
         let saved = root.appending(path: "Saved", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: true)

@@ -39,7 +39,15 @@ struct PadMarfaText: Equatable {
     var body: String
 }
 
-/// The item a quick-pad draft is kept in, and what PadPad last sent to it.
+extension PadMarfaText {
+    /// The title and text an item holds.
+    init(_ row: Item) {
+        self.init(title: row.title ?? "", body: row.body ?? "")
+    }
+}
+
+/// The item a quick-pad draft is kept in, and the writes the pad queued for it. What is safe is read from those
+/// writes in the copy's queue and Marfa's answers, never from here.
 @MainActor
 final class PadMarfaLink {
     /// Nil until the first text is queued.
@@ -47,7 +55,8 @@ final class PadMarfaLink {
     /// The item's version the pad's text was typed on. Edits on any other version are sent as read on this one,
     /// so the server merges them.
     var typedOn: Int64 = 0
-    var sent: PadMarfaText?
+    /// The fields the item's type keeps its title and text in, known once the pad first sends.
+    var fields: (title: String, body: String)?
     var tier: Tier
     /// The item left the copy, by a delete elsewhere. PadPad stops sending to it.
     var deletedElsewhere = false
@@ -66,8 +75,6 @@ final class PadMarfaLink {
     /// The pad's writes Marfa didn't take while the pad shows their text. They leave the queue once the pad's text is
     /// elsewhere: sent again, in a file, or cleared by the person.
     var failed: Set<String> = []
-    /// The items those writes were for.
-    var failedItems: Set<String> = []
     /// The pad's writes the server holds until the person signs in again.
     var waitingForSignIn: Set<String> = []
     /// Marfa turned off while the pad was kept in this item. When Marfa turns on again the pad goes on in it, on the
@@ -85,7 +92,6 @@ final class PadMarfaLink {
     func startOver() {
         itemID = nil
         typedOn = 0
-        sent = nil
         earlier = []
         awaitingCopy = false
         rejoining = false
@@ -96,15 +102,20 @@ final class PadMarfaLink {
 // clearing and quitting never wait on the network.
 extension PadDocument {
     /// Whether this draft is kept in Marfa: a quick-pad draft with no file, in Markdown or plain text, with a
-    /// destination chosen and a sign-in kept. RTF stays on this Mac.
+    /// destination chosen and a sign-in kept. RTF stays on this Mac. After Marfa turns Off it is kept until it has
+    /// queued its text.
     var keepsInMarfa: Bool {
-        choosesMarfa && marfa?.isSignedIn == true
+        (choosesMarfa || (isLeavingMarfa && canKeepInMarfa)) && marfa?.isSignedIn == true
     }
 
     /// Whether the person chose to keep this draft in Marfa, signed in or not, so Marfa's problems concern it.
     var choosesMarfa: Bool {
-        guard let marfa else { return false }
-        return isQuickPad && url == nil && currentFormat != .rtf && marfa.settings.destination != .off
+        canKeepInMarfa && marfa?.settings.destination != .off
+    }
+
+    /// Whether this draft can be kept in Marfa at all: a quick-pad draft with no file, not in RTF.
+    private var canKeepInMarfa: Bool {
+        marfa != nil && isQuickPad && url == nil && currentFormat != .rtf
     }
 
     /// The item's title: the pad's name if renamed, otherwise its first line without Markdown heading marks.
@@ -121,9 +132,10 @@ extension PadDocument {
 
     private static var marfaTitleLimit: Int { 120 }
 
-    /// Sends the text after a pause in typing. Called for every change to `text`.
+    /// Sends the text after a pause in typing. Called for every change to `text` and the name. Nothing PadPad does
+    /// while it quits sends, since the pad may show text the person just discarded.
     func scheduleMarfaSend() {
-        guard keepsInMarfa else { return }
+        guard keepsInMarfa, workspace?.isQuitting != true else { return }
         marfaPause.restart { [weak self] in self?.queueMarfaSend() }
     }
 
@@ -150,26 +162,47 @@ extension PadDocument {
         }
     }
 
-    /// Whether the quick pad, kept in Marfa, may clear after its time away without letting go of text. It may only
-    /// when nothing it queued failed, it isn't refused or deleted elsewhere, no send is on its way, and what it shows
-    /// is in its last queued write. Unanswered writes don't stop it: the copy's queue holds their text, and if Marfa
-    /// doesn't take one, its text opens as a draft of its own. Whether the pad looks unsaved doesn't count.
-    var marfaLetsClear: Bool {
-        guard let link = marfaLink else { return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard link.failed.isEmpty, !link.refused, !link.deletedElsewhere, marfaSendsInFlight == 0 else { return false }
-        guard let sent = link.sent else {
-            return link.writes.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// The one answer to whether the pad's text is safe. A linked pad's title and text are safe only when a write of
+    /// its own that is still in the queue, unsettled and may still reach Marfa, carries exactly them, or Marfa took
+    /// such a write: accepted, merged, or conflicted with a copy that holds them. Text the pad took from the copy, as
+    /// another device's change, is safe too. It reads the copy's queue and answers through the library, never what the
+    /// pad remembers sending or whether it looks unsaved. Writes in `excluding` don't count while unanswered, so a
+    /// caller can ask whether the text stays safe without them. A pad with no item is safe only while it is empty.
+    func marfaHoldsText(excluding: Set<String> = []) -> Bool {
+        guard let link = marfaLink, let id = link.itemID else {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingName == nil
         }
-        guard sent.body == text else { return false }
-        // A title from the first line is in the text; a name the person gave is theirs too.
-        return pendingName == nil || sent.title == marfaTitle
+        guard !link.deletedElsewhere, let marfa, let fields = link.fields else { return false }
+        let safe = marfa.latest(on: id, among: link.writes, excluding: excluding, fields: fields)
+        return safe == PadMarfaText(title: marfaTitle, body: text)
     }
 
-    /// Queues what typing left unsent and waits until the copy holds it. False when the text didn't reach the copy.
+    /// The settle guard's part for the quick pad: of the writes about to be let go, those that hold the only copy of
+    /// its text. While the pad's text stays safe without them, none; otherwise every one of them that carries the pad's
+    /// text or title as they are now, whatever Marfa answered and whichever item it was for, so the last write carrying
+    /// them stays until another write carrying them is queued or taken. Moving to a copy a conflict made changes
+    /// nothing here.
+    func marfaWritesHoldingOnlyCopy(among settling: Set<String>) -> Set<String> {
+        guard keepsInMarfa, let link = marfaLink, let marfa, let fields = link.fields else { return [] }
+        let mine = settling.intersection(link.writes)
+        guard !mine.isEmpty, !marfaHoldsText(excluding: settling) else { return [] }
+        return mine.filter { write in
+            guard let carried = marfa.carried(by: write, fields: fields) else { return false }
+            return carried.body == text || carried.title == marfaTitle
+        }
+    }
+
+    /// Whether the quick pad, kept in Marfa, may clear after its time away without letting go of text: its text is
+    /// safe, as `marfaHoldsText()` says, and no send is on its way.
+    var marfaLetsClear: Bool {
+        marfaSendsInFlight == 0 && marfaHoldsText()
+    }
+
+    /// Queues what isn't safe yet and waits until the copy holds it. False when the text still isn't safe.
     func flushToMarfa() async -> Bool {
-        if keepsInMarfa, isDirty { queueMarfaSend() }
+        if keepsInMarfa, !marfaHoldsText() { queueMarfaSend() }
         _ = await marfaSending?.value
-        return !keepsInMarfa || !isDirty
+        return !keepsInMarfa || marfaHoldsText()
     }
 
     /// Reads the pad's item again: adopts its version when the text is PadPad's, reloads a pad with no unsent
@@ -260,36 +293,35 @@ extension PadDocument {
     }
 
     /// Takes writes Marfa didn't take, if they are the pad's. Nil when they aren't, or when the pad can't show their
-    /// text, so the library shows it in a draft of its own. False while the pad shows their text: on its item it stops
-    /// sending and says so, until the person saves again. True when the text is still the pad's, since the writes were
-    /// for an item the pad left, or the pad sent its text again since, and it sends all of its text where it is now;
-    /// false while any of them is one the pad still keeps.
+    /// text, so the library shows it in a draft of its own. On the pad's item it stops sending and says so, until the
+    /// person saves again. True when the pad's text stays safe without the writes, as `marfaHoldsText(excluding:)`
+    /// says, so they can go. Otherwise false: the pad keeps them while it shows their text, and after a failure on an
+    /// item it left, it sends all of its text where it is now.
     ///
     /// While Marfa is off the pad is a local draft, which clears as one, so the text opens in a draft of its own, and
     /// the pad sends all of its text when Marfa turns on again.
     func takeMarfaFailure(_ recovery: PadMarfaRecovery) -> Bool? {
         if !keepsInMarfa, let link = marfaLink, link.rejoining, !link.writes.isDisjoint(with: recovery.writes) {
             link.handled.formUnion(recovery.writes)
-            if recovery.itemID == link.itemID {
-                link.sent = nil
-                if recovery.createFailed { link.startOver() }
-            }
+            if recovery.itemID == link.itemID, recovery.createFailed { link.startOver() }
             return nil
         }
         guard let link = marfaLink, !link.writes.isDisjoint(with: recovery.writes), keepsInMarfa else { return nil }
         let fresh = recovery.writes.subtracting(link.handled)
-        guard !fresh.isEmpty else { return link.failed.isDisjoint(with: recovery.writes) }
         link.handled.formUnion(fresh)
-        // During a save the pad still keeps the writes it is sending again, until the new write is queued.
-        guard let item = recovery.itemID, item == link.itemID || link.failedItems.contains(item) else {
-            return link.failed.isDisjoint(with: recovery.writes)
+        let onItem = recovery.itemID == nil || recovery.itemID == link.itemID
+        if !fresh.isEmpty, onItem {
+            // Said again on a pad already refused, since a send during a read may have marked it saved.
+            stopSending(link, after: recovery.createFailed ? .createItem : .updateItem)
+            notice = nil
+            error = recovery.failure.padMessage
         }
-        link.failedItems.insert(item)
+        if marfaHoldsText(excluding: recovery.writes) {
+            link.failed.subtract(recovery.writes)
+            return true
+        }
         link.failed.formUnion(recovery.writes)
-        // Said again on a pad already refused, since a send during a read may have marked it saved.
-        stopSending(link, after: recovery.createFailed ? .createItem : .updateItem)
-        notice = nil
-        error = recovery.failure.padMessage
+        if !fresh.isEmpty, !onItem { scheduleMarfaSend() }
         return false
     }
 
@@ -297,7 +329,7 @@ extension PadDocument {
     /// or to an item it left, is unanswered or blocked, or the queue can't be read. A write that never goes to the
     /// server, and whose text the pad showed, changes the item no more, so it doesn't count.
     private func settleQueue(of link: PadMarfaLink, in copy: WorkingCopy, through marfa: PadMarfaLibrary) async -> Bool {
-        guard let writes = try? await copy.queue.all() else { return true }
+        guard let writes = try? await marfa.queuedWrites(in: copy) else { return true }
         let answers = writes.map(PadMarfaAnswer.init)
         marfa.forget(settleMarfaAnswers(answers).forget, in: copy)
         guard link === marfaLink, let id = link.itemID else { return true }
@@ -309,8 +341,10 @@ extension PadDocument {
     /// The draft became a file: it keeps its text there and sends nothing more to Marfa.
     func stopKeepingInMarfa() {
         marfaPause.cancel()
-        if let link = marfaLink { marfa?.settle(link.writes, because: .savedAsFile) }
+        let link = marfaLink
+        // The pad lets go of its writes first, so the settle guard no longer keeps them for it.
         marfaLink = nil
+        if let link { marfa?.settle(link.writes, because: .savedAsFile) }
     }
 
     /// The pad drops its item: it cleared after its time away, or the person started a new one or emptied it with
@@ -319,26 +353,58 @@ extension PadDocument {
     /// take them.
     func dropMarfaLink() {
         marfaPause.cancel()
-        if let link = marfaLink { marfa?.settle(link.failed, because: .discarded) }
+        let link = marfaLink
+        // The pad lets go of its writes first, so the settle guard no longer keeps them for it.
         marfaLink = nil
+        if let link { marfa?.settle(link.failed, because: .discarded) }
+    }
+
+    /// A draft emptied without a decision to keep anything starts over: no item, no name, no notice, and no message
+    /// beyond what keeps Marfa from taking a pad that chooses it.
+    func startOverWithoutItem() {
+        pendingName = nil
+        notice = nil
+        dropMarfaLink()
+        error = choosesMarfa ? marfa?.problem?.message : nil
     }
 
     /// Pads stopped being kept in Marfa, by a sign-out or the destination turning Off: a pad that was kept there stays
     /// as a local draft, unsaved, so it can be saved as a file and clears only as a draft does. Writes still on their
     /// way are shown again if Marfa doesn't take them.
     ///
-    /// A sign-out removes the copy once the person agreed to lose its unsent writes, so writes Marfa didn't take go
-    /// with it, and the pad drops its item. While the copy stays, they stay in it until a look through it shows their
+    /// At Off the pad first queues what isn't safe yet, typed just before, and the copy closes only after the task this
+    /// returns. A sign-out removes the copy once the person agreed to lose its unsent writes, so writes Marfa didn't take
+    /// go with it, and the pad drops its item. While the copy stays, they stay in it until a look through it shows their
     /// text in a draft of its own, and the pad keeps them and doesn't clear until then. The pad keeps its item too, and
     /// goes on in it if Marfa turns on again before the draft clears.
-    func becomeLocalDraft(keepingItem: Bool) {
+    func becomeLocalDraft(keepingItem: Bool) -> Task<Bool, Never>? {
+        guard keepingItem else {
+            marfaPause.cancel()
+            if marfaLink != nil {
+                savedText = ""
+                marfaLink = nil
+            }
+            return nil
+        }
+        let stopped = marfaLink.map { $0.refused || $0.deletedElsewhere } ?? false
+        if canKeepInMarfa, marfa?.isSignedIn == true, !stopped, !marfaHoldsText() {
+            isLeavingMarfa = true
+            queueMarfaSend()
+            return enqueueMarfa { document in
+                document.isLeavingMarfa = false
+                document.leaveMarfa()
+                return true
+            }
+        }
+        leaveMarfa()
+        return nil
+    }
+
+    /// The pad becomes a local draft once Marfa is off, keeping its item to go on in when Marfa turns on again.
+    private func leaveMarfa() {
         marfaPause.cancel()
         guard let link = marfaLink else { return }
         savedText = ""
-        guard keepingItem else {
-            marfaLink = nil
-            return
-        }
         if link.itemID != nil, !link.deletedElsewhere {
             link.rejoining = true
         } else if link.failed.isEmpty {
@@ -353,13 +419,10 @@ extension PadDocument {
         guard let link = marfaLink, !link.failed.isDisjoint(with: writes) else { return }
         link.failed.subtract(writes)
         guard link.failed.isEmpty else { return }
-        link.failedItems = []
         link.refused = false
-        link.sent = nil
         if error == PadMarfaProblem.refused.message || error == PadMarfaProblem.needsUpdate.message { error = nil }
         if keepsInMarfa {
-            // During a quit the pad may show text the person just discarded; a canceled quit sends what it shows then.
-            if workspace?.isQuitting != true { scheduleMarfaSend() }
+            scheduleMarfaSend()
         } else if !link.rejoining {
             marfaLink = nil
         }
@@ -455,33 +518,25 @@ extension PadDocument {
         // failed save leaves the text in the queue as well as in the window.
         var replaced = Set<String>()
         var refusedLink: PadMarfaLink?
-        var refusedItems = Set<String>()
         if let link = marfaLink, link.deletedElsewhere {
             replaced = link.writes
             marfaLink = nil
             savedText = ""
         }
         if let link = marfaLink, link.refused {
-            replaced = link.failed
-            refusedItems = link.failedItems
-            link.failedItems = []
             link.refused = false
             refusedLink = link
         }
         guard let sending = queueMarfaSend(tier: .library), await sending.value else {
-            if let refusedLink, refusedLink === marfaLink {
-                refusedLink.failedItems.formUnion(refusedItems)
-                refusedLink.refused = true
-            }
+            if let refusedLink, refusedLink === marfaLink { refusedLink.refused = true }
             return
         }
-        refusedLink?.failed.subtract(replaced)
-        if !replaced.isEmpty {
-            marfa?.settle(replaced, because: .sentAgain)
-            await marfa?.recoveriesFinished()
-        }
-        // Marfa may have refused a write while the save waited, which the pad now says instead.
-        guard marfaLink?.refused != true else { return }
+        // The send let go of the writes Marfa didn't take, as far as the settle guard allows.
+        if !replaced.isEmpty { marfa?.settle(replaced, because: .sentAgain) }
+        await marfa?.recoveriesFinished()
+        // Marfa may have refused a write while the save waited, which the pad now says instead, and the pad says it saved
+        // only once its text is safe.
+        guard marfaLink?.refused != true, marfaHoldsText() else { return }
         error = nil
         notice = "Saved to Marfa"
     }
@@ -490,7 +545,6 @@ extension PadDocument {
     /// sends all of it. A failed create made no item, so the next save creates one.
     private func stopSending(_ link: PadMarfaLink, after kind: WriteKind) {
         link.refused = true
-        link.sent = nil
         if kind == .createItem { link.itemID = nil }
         if link === marfaLink, keepsInMarfa { savedText = "" }
     }
@@ -512,6 +566,7 @@ extension PadDocument {
         let fields = await marfa.fields(for: link.type)
         // While the copy opened, the pad may have become a file, cleared or signed out.
         guard link === marfaLink, keepsInMarfa, await rejoin(link, in: copy, through: marfa) else { return false }
+        link.fields = fields
         do {
             if let id = link.itemID {
                 guard try await update(id, to: snapshot, on: link, tier: tier, fields: fields, in: copy, through: marfa)
@@ -521,8 +576,9 @@ extension PadDocument {
                 properties[fields.body] = .string(snapshot.body)
                 if !snapshot.title.isEmpty { properties[fields.title] = .string(snapshot.title) }
                 let itemTier = tier ?? link.tier
-                let write = try await copy.items.create(Draft(type: link.type, properties: properties,
-                                                              tags: marfa.settings.createTags, tier: itemTier))
+                let write = try await marfa.queue(.create(Draft(type: link.type, properties: properties,
+                                                                tags: marfa.settings.createTags, tier: itemTier)),
+                                                  in: copy)
                 link.writes.insert(write.id)
                 link.itemID = write.itemId
                 link.typedOn = 0
@@ -536,7 +592,8 @@ extension PadDocument {
             marfa.drainSoon()
             // A write Marfa didn't take, heard during a read, left the pad refused: it stays unsaved until Save.
             guard !link.refused else { return true }
-            link.sent = snapshot
+            // The queue carries the pad's text again, so writes Marfa didn't take can go, as far as the guard allows.
+            if !link.failed.isEmpty { link.failed.subtract(marfa.settle(link.failed, because: .sentAgain)) }
             if link === marfaLink, keepsInMarfa { savedText = snapshot.body }
             return true
         } catch {
@@ -573,7 +630,7 @@ extension PadDocument {
                 if !link.awaitingCopy { markDeletedElsewhere(link) }
                 return false
             }
-            let queued = (try? await copy.queue.all()) ?? []
+            let queued = (try? await marfa.queuedWrites(in: copy)) ?? []
             guard isCurrent(link, on: id) else { return false }
             let stuck = marfa.stuck(queued)
             let ownWritesPending = queued.contains {
@@ -585,9 +642,11 @@ extension PadDocument {
             guard isCurrent(link, on: id) else { return false }
             held = nil
         }
+        // An edit carries each field that isn't safe yet, as the queue and Marfa's answers say.
+        let safe = marfa.safeFields(on: id, among: link.writes, fields: fields)
         var edit = Edit(baseVersion: link.typedOn)
-        if snapshot.body != link.sent?.body { edit.properties[fields.body] = .string(snapshot.body) }
-        if snapshot.title != link.sent?.title {
+        if snapshot.body != safe.body { edit.properties[fields.body] = .string(snapshot.body) }
+        if snapshot.title != safe.title {
             if snapshot.title.isEmpty { edit.clearProperties.insert(fields.title) }
             else { edit.properties[fields.title] = .string(snapshot.title) }
         }
@@ -595,16 +654,16 @@ extension PadDocument {
         guard !edit.properties.members.isEmpty || !edit.clearProperties.isEmpty || edit.tier != nil else { return true }
         let write: QueuedWrite
         if held == link.typedOn {
-            write = try await copy.items.update(id, edit)
+            write = try await marfa.queue(.update(id, edit), in: copy)
         } else if let held {
             // Text typed on version 0 was read behind this copy's own create, which the server answered with 1.
             if link.typedOn == 0, held > 0 { edit.baseVersion = 1 }
-            write = try await copy.items.updateAsRead(id, edit)
+            write = try await marfa.queue(.updateAsRead(id, edit), in: copy)
         } else {
             do {
-                write = try await copy.items.update(id, edit)
+                write = try await marfa.queue(.update(id, edit), in: copy)
             } catch MarfaError.invalid {
-                write = try await copy.items.updateAsRead(id, edit)
+                write = try await marfa.queue(.updateAsRead(id, edit), in: copy)
             }
         }
         link.writes.insert(write.id)
@@ -618,20 +677,22 @@ extension PadDocument {
         link === marfaLink && keepsInMarfa && link.itemID == id
     }
 
-    /// While the item holds the title and text PadPad last sent, nobody else changed it, so the pad's text is on the
-    /// held version. Once another device changed either, the pad's edits go as read on the version it typed on, so the
-    /// server merges them. While the pad's own writes are unanswered the held row shows their text over whatever the
-    /// server took since, so it says nothing about what the pad read. A copy made by a conflict holds the text the
-    /// server put in it, on whatever version it gave it, and the pad sends what it has beyond that.
+    /// While the item holds the title and text that are safe for it, nobody else changed it, so the pad's text is on
+    /// the held version. Once another device changed either, the pad's edits go as read on the version it typed on, so
+    /// the server merges them. While the pad's own writes are unanswered the held row shows their text over whatever
+    /// the server took since, so it says nothing about what the pad read. A copy made by a conflict holds the text the
+    /// server put in it, and the pad sends what isn't safe there: on the version the copy holds while that is still the
+    /// text the server put in it, or as read on the copy's first version once another device changed it.
     private func adopt(_ row: Item, into link: PadMarfaLink, ownWritesPending: Bool) {
-        guard row.id == link.itemID else { return }
+        guard let id = link.itemID, row.id == id else { return }
         if link.awaitingCopy {
             link.awaitingCopy = false
-            link.typedOn = row.version
-            let body = row.body ?? ""
-            link.sent = PadMarfaText(title: row.title ?? "", body: body)
-            if link === marfaLink, keepsInMarfa { savedText = body }
-        } else if !ownWritesPending, let sent = link.sent, row.body == sent.body, (row.title ?? "") == sent.title {
+            if let fields = link.fields, marfa?.latest(on: id, among: link.writes, fields: fields) == PadMarfaText(row) {
+                link.typedOn = row.version
+            }
+            if link === marfaLink, keepsInMarfa { savedText = row.body ?? "" }
+        } else if !ownWritesPending, let fields = link.fields,
+                  marfa?.latest(on: id, among: link.writes, fields: fields) == PadMarfaText(row) {
             link.typedOn = row.version
         }
         if let tier = row.tier { link.tier = tier }
@@ -665,28 +726,29 @@ extension PadDocument {
         let wasAwaiting = link.awaitingCopy
         adopt(row, into: link, ownWritesPending: ownWritesPending)
         if wasAwaiting {
-            // Text typed before the copy read Marfa's copy goes now.
-            if isDirty { scheduleMarfaSend() }
+            // Text typed before the copy read Marfa's copy goes now, if Marfa's copy doesn't hold it.
+            if !marfaHoldsText() { scheduleMarfaSend() }
             return true
         }
-        let body = row.body ?? ""
-        let title = row.title ?? ""
-        guard !ownWritesPending, let sent = link.sent, body != sent.body || title != sent.title else { return true }
-        // Another device changed the title or the text. A pad with unsent text sends it as read on the version it
-        // showed.
-        guard text == sent.body, !isBusy else { return true }
+        // Another device changed the title or the text. Only a pad whose text is safe takes it; a pad with text that
+        // isn't safe yet sends it as read on the version it showed.
+        guard !ownWritesPending, let fields = link.fields,
+              marfa.latest(on: id, among: link.writes, fields: fields) != PadMarfaText(row),
+              marfaHoldsText(), !isBusy else { return true }
         if isVisible {
             operation = .transition
             let captured = await captureLatestEditor()
             operation = nil
-            guard captured, isCurrent(link, on: id), text == sent.body else { return true }
+            guard captured, isCurrent(link, on: id), marfaHoldsText() else { return true }
         }
+        let body = row.body ?? ""
+        let title = row.title ?? ""
         text = body
         savedText = body
         // A title that isn't the text's first line is the pad's name.
         pendingName = nil
         if !title.isEmpty, title != marfaTitle, let name = try? PadFilename.validatedStem(title) { pendingName = name }
-        link.sent = PadMarfaText(title: marfaTitle, body: body)
+        marfa.hold(PadMarfaText(title: marfaTitle, body: body), on: id)
         link.typedOn = row.version
         marfaPause.cancel()
         reloadEditor()

@@ -70,8 +70,14 @@ final class PadWorkspace {
         }
         marfa.onLocalDraft = { [weak pad] keepsCopy in pad?.becomeLocalDraft(keepingItem: keepsCopy) }
         marfa.onFailure = { [weak self] in self?.recover($0) }
-        marfa.textOnlyInMemory = { [weak self] in
-            Set(self?.documents.filter { !$0.recoveredDraftOnDisk }.flatMap { $0.recoveredDraft?.writes ?? [] } ?? [])
+        marfa.onlyCopies = { [weak self] settling in
+            guard let self else { return [] }
+            let drafts = documents.filter { $0.recoveredDraft != nil }
+            let unkept = drafts.filter { !$0.recoveredDraftOnDisk }.flatMap { $0.recoveredDraft?.writes ?? [] }
+            // A draft on disk holds the text of its writes, so none of them is the only copy of the quick pad's text.
+            let onDisk = drafts.filter(\.recoveredDraftOnDisk).flatMap { $0.recoveredDraft?.writes ?? [] }
+            let padOnly = quickPad.marfaWritesHoldingOnlyCopy(among: settling).subtracting(onDisk)
+            return settling.intersection(unkept).union(padOnly)
         }
     }
 
@@ -244,7 +250,7 @@ final class PadWorkspace {
             isTransitioning = false
             isQuitting = false
             // A canceled quit sends what the quick pad shows now, if a discarded draft held its text until then.
-            if !isTerminating, quickPad.isDirty { quickPad.scheduleMarfaSend() }
+            if !isTerminating, !quickPad.marfaHoldsText() { quickPad.scheduleMarfaSend() }
             marfa.recoverSoon()
         }
         // Capture every editor before allowing a destructive decision in any window.

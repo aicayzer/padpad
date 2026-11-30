@@ -73,14 +73,14 @@ final class PadWorkspace {
         }
     }
 
-    /// Shows again the text of writes Marfa didn't take, and says why the writes may now leave the queue. The quick
-    /// pad keeps text that is still its own (`sentAgain`); any other text opens in a draft window of its own, never
-    /// over the quick pad's text, saying why, and is kept on disk until the person saves it as a file or discards it
-    /// (`keptOnDisk` once every write's text is in a draft on disk). A crash before then leaves the writes, and the next
-    /// look shows the same drafts, never a second window for the same writes. Nil while PadPad quits or resets, so it
-    /// is shown at a later look or the next launch, and while it can't be kept on disk: the draft still opens and says
-    /// so, its writes stay in the queue, and the quick pad keeps them, until a later look keeps it or the person
-    /// decides.
+    /// Shows again the text of writes Marfa didn't take, and says why the writes may now leave the queue. Text that is
+    /// still the quick pad's stays there: `sentAgain` once the pad sends all of it again, nil while the pad shows the
+    /// writes as not taken. Any other text opens in a draft window of its own, never over the quick pad's text, saying
+    /// why, and is kept on disk until the person saves it as a file or discards it (`keptOnDisk` once every write's
+    /// text is in a draft on disk). A crash before then leaves the writes, and the next look shows the same drafts,
+    /// never a second window for the same writes. Nil while PadPad quits or resets, so it is shown at a later look or
+    /// the next launch, and while a draft can't be kept on disk: it still opens and says so, its writes stay in the
+    /// queue, and the quick pad keeps them, until a later look keeps it or the person decides.
     func recover(_ recovery: PadMarfaRecovery) -> PadMarfaRelease? {
         guard !isTransitioning, !isTerminating else { return nil }
         // A window already showing some of the writes keeps what it shows, since the person may be editing it. It is

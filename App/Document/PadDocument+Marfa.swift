@@ -305,9 +305,9 @@ extension PadDocument {
     /// way are shown again if Marfa doesn't take them.
     ///
     /// A sign-out removes the copy once the person agreed to lose its unsent writes, so writes Marfa didn't take go
-    /// with it, and the pad drops its item. While the copy stays, they stay in it until a look through it shows their text in a draft of its own,
-    /// and the pad keeps them and doesn't clear until then. The pad keeps its item too, and goes on in it if Marfa turns
-    /// on again before the draft clears.
+    /// with it, and the pad drops its item. While the copy stays, they stay in it until a look through it shows their
+    /// text in a draft of its own, and the pad keeps them and doesn't clear until then. The pad keeps its item too, and
+    /// goes on in it if Marfa turns on again before the draft clears.
     func becomeLocalDraft(keepingItem: Bool) {
         marfaPause.cancel()
         guard let link = marfaLink else { return }

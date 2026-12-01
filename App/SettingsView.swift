@@ -1,4 +1,3 @@
-import KeyboardShortcuts
 import Marfa
 import SwiftUI
 
@@ -487,8 +486,7 @@ struct SettingsView: View {
     private var shortcuts: some View {
         Form {
             Section("Global shortcut") {
-                KeyboardShortcuts.Recorder("Show or hide \(Bundle.main.displayName)", name: .pad)
-                .shortcutValidation { document.editingShortcuts.validateGlobal($0) }
+                GlobalShortcutSetting(shortcuts: document.editingShortcuts)
             }
             Section {
                 EditingShortcutSettings(shortcuts: document.editingShortcuts,

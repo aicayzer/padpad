@@ -350,6 +350,70 @@ final class PadUITests: PadUITestCase {
         attach(app.screenshot(), name: "Restored New Draft shortcut")
     }
 
+    func testClearedShortcutsRestoreTheirDefaultsFromTheArrow() {
+        // A launch argument would hide the stored global shortcut that this test clears and restores.
+        let app = launchPad(fixedGlobalShortcut: false)
+        defer { app.terminate() }
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10), app.debugDescription)
+        app.typeKey(",", modifierFlags: .command)
+        let settings = app.windows["com_apple_SwiftUI_Settings_window"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
+        selectTab("Shortcuts", in: settings)
+
+        // The search field doesn't expose its clear button as an element, so click where it sits.
+        func clear(_ recorder: XCUIElement) {
+            recorder.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -13, dy: 0)).click()
+        }
+
+        for (field, row, standard) in [("editingShortcut.newFile", "newFile", "⌘N"), ("globalShortcut", "global", "⌃⇧B")] {
+            let recorder = settings.searchFields[field].firstMatch
+            XCTAssertTrue(recorder.waitForExistence(timeout: 5), settings.debugDescription)
+            expectValue(standard, in: recorder)
+            let restore = settings.buttons["restoreShortcut.\(row)"].firstMatch
+            XCTAssertFalse(restore.exists, "A set shortcut offers its clear button, not the arrow")
+            clear(recorder)
+            expectValue("", in: recorder)
+            XCTAssertTrue(restore.waitForExistence(timeout: 5), settings.debugDescription)
+            XCTAssertTrue(restore.isHittable, settings.debugDescription)
+            attach(settings.screenshot(), name: "Cleared \(row) shortcut offers its default")
+            restore.click()
+            expectValue(standard, in: recorder)
+            XCTAssertTrue(restore.waitForNonExistence(timeout: 5), settings.debugDescription)
+            // Clearing leaves the recorder listening, and restoring must stop it.
+            app.typeKey("j", modifierFlags: [.command, .shift])
+            expectValue(standard, in: recorder)
+        }
+        // A second clear while the first recorder is still listening must take effect too.
+        for row in ["newFile", "save"] {
+            clear(settings.searchFields["editingShortcut.\(row)"].firstMatch)
+            XCTAssertTrue(settings.buttons["restoreShortcut.\(row)"].waitForExistence(timeout: 5), settings.debugDescription)
+        }
+        for (row, standard) in [("save", "⌘S"), ("newFile", "⌘N")] {
+            settings.buttons["restoreShortcut.\(row)"].firstMatch.click()
+            expectValue(standard, in: settings.searchFields["editingShortcut.\(row)"].firstMatch)
+        }
+        settings.buttons["_XCUI:CloseWindow"].click()
+
+        let close = app.buttons["Close PadPad"].firstMatch
+        FinderKeyboard.activate()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false OR hittable == false"), object: close)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed, app.debugDescription)
+        FinderKeyboard.press("b", [.control, .shift])
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: close)
+        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed, app.debugDescription)
+
+        editor.click()
+        app.typeText("Disposable restored shortcut draft")
+        expectValue("Disposable restored shortcut draft", in: editor)
+        app.typeKey("n", modifierFlags: .command)
+        let discard = app.buttons["Discard Changes"].firstMatch
+        XCTAssertTrue(discard.waitForExistence(timeout: 5), app.debugDescription)
+        discard.click()
+        expectValue("", in: editor)
+    }
+
     func testDockToggleKeepsSettingsAndDraftUsable() throws {
         let app = launchPad()
         defer { app.terminate() }
@@ -725,14 +789,16 @@ final class PadUITests: PadUITestCase {
         XCTAssertTrue(contents.contains("Remembered folder draft"), contents.description)
     }
 
-    private func launchPad(floating: Bool = false) -> XCUIApplication {
+    private func launchPad(floating: Bool = false, fixedGlobalShortcut: Bool = true) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         // Launch overrides establish a deterministic initial state without changing saved values.
         app.launchArguments = ["-pad.onboardingCompleted", "YES", "-pad.format", "txt", "-pad.saveAutomatically", "NO", "-pad.floating", floating ? "YES" : "NO",
                                "-showInDock", "YES", "-menuBarItem", "NO",
-                               "-pad.editingShortcuts", "invalid",
-                               "-KeyboardShortcuts_pad", #""{\"carbonKeyCode\":35,\"carbonModifiers\":6912}""#]
+                               "-pad.editingShortcuts", "invalid"]
+        if fixedGlobalShortcut {
+            app.launchArguments += ["-KeyboardShortcuts_pad", #""{\"carbonKeyCode\":35,\"carbonModifiers\":6912}""#]
+        }
         app.launchArguments += sharedUITestLaunchArguments
         app.launch()
         XCTAssertFalse(app.textViews.firstMatch.exists, "Initial launch must keep the draft hidden")

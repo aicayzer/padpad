@@ -28,6 +28,30 @@ import Testing
         #expect(EditingShortcuts(defaults: first, globalShortcut: { nil }).isDefault)
     }
 
+    @Test func clearedShortcutRestoresItsDefaultUnlessSomethingElseNowUsesIt() throws {
+        let name = "pad-restore-one-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let shortcuts = EditingShortcuts(defaults: defaults, globalShortcut: { nil })
+        let standard = EditingAction.newFile.defaultShortcut
+        func stored() -> KeyboardShortcuts.Shortcut? {
+            EditingShortcuts(defaults: defaults, globalShortcut: { nil }).shortcut(for: .newFile)
+        }
+        #expect(shortcuts.set(nil, for: .newFile))
+        #expect(stored() == nil)
+        #expect(shortcuts.restoreDefault(for: .newFile))
+        #expect(stored() == standard)
+        #expect(shortcuts.isDefault)
+
+        #expect(shortcuts.set(nil, for: .newFile))
+        #expect(shortcuts.set(standard, for: .save))
+        let restored = shortcuts.restoreDefault(for: .newFile)
+        #expect(!restored)
+        #expect(stored() == nil)
+        #expect(shortcuts.shortcut(for: .save) == standard)
+        #expect(shortcuts.error == "“Save” already uses this shortcut. Choose another one.")
+    }
+
     @Test func conflictsAndNativeEditingCannotReplaceAssignments() throws {
         let name = "pad-shortcuts-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))

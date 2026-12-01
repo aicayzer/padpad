@@ -40,6 +40,7 @@ import Testing
                     return
                 }
                 seedTally.add(walk)
+                if walk.unmodelled != nil { seedTally.unmodelled += 1 }
             }
             print("Interleavings from seed \(seed): \(Self.walks) walks of \(Self.length) random steps, \(seedTally.description)")
             tally.add(seedTally)
@@ -57,6 +58,7 @@ import Testing
         #expect(tally.lateReads > 0)
         #expect(tally.answeredDuringQueueRead > 0)
         #expect(tally.answeredDuringWrite > 0)
+        #expect(tally.unmodelled * 4 < Self.seeds.count * Self.walks, "too few walks reach the end the fake can model")
     }
 
     /// Walks that reach each way PadPad once broke a promise.
@@ -115,6 +117,7 @@ import Testing
         let walk = try await Walk()
         defer { walk.cleanUp() }
         if let failure = try await walk.run(steps) { Issue.record("\(failure)") }
+        #expect(walk.unmodelled == nil, "the fake can't model this walk: \(walk.unmodelled ?? "")")
     }
 }
 
@@ -188,6 +191,8 @@ struct WalkTally: CustomStringConvertible {
     var lateReads = 0
     var answeredDuringQueueRead = 0
     var answeredDuringWrite = 0
+    /// Walks that stopped where the fake can't follow the core.
+    var unmodelled = 0
     var verdicts: [String: Int] = [:]
 
     @MainActor mutating func add(_ walk: Walk) {
@@ -219,6 +224,7 @@ struct WalkTally: CustomStringConvertible {
         lateReads += other.lateReads
         answeredDuringQueueRead += other.answeredDuringQueueRead
         answeredDuringWrite += other.answeredDuringWrite
+        unmodelled += other.unmodelled
         verdicts.merge(other.verdicts, uniquingKeysWith: +)
     }
 
@@ -230,7 +236,8 @@ struct WalkTally: CustomStringConvertible {
             + "\(answeredDuringQueueRead) answers while a send read the queue, "
             + "\(answeredDuringWrite) answers before the pad learned of its write, "
             + "\(lateCopies) conflict copies read late (\(lateReads) late reads), "
-            + "\(recovered) drafts shown again; PadPad's writes answered: \(answers)"
+            + "\(recovered) drafts shown again, \(unmodelled) walks stopped where the fake can't follow the core; "
+            + "PadPad's writes answered: \(answers)"
     }
 }
 
@@ -384,6 +391,9 @@ final class Walk {
     private(set) var answeredDuringWrite = 0
     /// A promise broken in the middle of a step, which the next check reports.
     private var broken: String?
+    /// Why the walk stopped early: the fake refused a drain it can't answer as the core does, such as a conflict whose
+    /// copy a later edit of PadPad's continues (`edit-follows-copy`). What the walk did up to there still holds.
+    private(set) var unmodelled: String?
 
     init() async throws {
         fixture = try await MarfaFixture(destination: .feed, reopens: true)
@@ -403,7 +413,12 @@ final class Walk {
     /// promise.
     func run(_ steps: [WalkStep]) async throws -> String? {
         for (index, step) in steps.enumerated() {
-            if try await perform(step) { performed += 1 } else { skipped += 1 }
+            do {
+                if try await perform(step) { performed += 1 } else { skipped += 1 }
+            } catch is FakeCopyError where unmodelled != nil {
+                return nil
+            }
+            if unmodelled != nil { return nil }
             if let broken = try await check(final: false) { return "after step \(index + 1) (\(step.rawValue)): \(broken)" }
         }
         if isOff {
@@ -414,7 +429,12 @@ final class Walk {
             _ = try await perform(.readCopy)
             if let broken = try await check(final: false) { return "after reading the copies conflicts made: \(broken)" }
         }
-        for _ in 0..<3 { try await drain(.take) }
+        do {
+            for _ in 0..<3 { try await drain(.take) }
+        } catch is FakeCopyError where unmodelled != nil {
+            return nil
+        }
+        if unmodelled != nil { return nil }
         if let broken = try await check(final: true) { return "after the last answers: \(broken)" }
         return nil
     }
@@ -626,12 +646,22 @@ final class Walk {
     private func answer(_ outcome: ModelServer.Outcome) async throws -> Bool {
         server.outcome = outcome
         defer { server.outcome = .hold }
-        let report = try await fixture.fake.copy.queue.drain()
+        let report = try await drainFake()
         let answered = report.verdicts.map(\.id)
         for id in answered {
             try await waitUntil("the pad to hear the answer to \(id)") { [fixture] in fixture.answers.contains(id) }
         }
         return !answered.isEmpty
+    }
+
+    /// Drains the fake, noting where it refuses to answer as the core would.
+    private func drainFake() async throws -> DrainReport {
+        do {
+            return try await fixture.fake.copy.queue.drain()
+        } catch let error as FakeCopyError {
+            unmodelled = unmodelled ?? error.localizedDescription
+            throw error
+        }
     }
 
     /// Another device changes the item's text while the pad sends two edits on the version it read. Marfa takes the
@@ -648,10 +678,18 @@ final class Walk {
         server.markForeign(write.id)
         pendingTheirs[write.id] = word
         elsewhere += 1
-        for _ in 0..<2 {
+        for round in 0..<2 {
             let typedWord = token("t")
             typed.append(typedWord)
-            pad.text += "\n\(typedWord)"
+            if round == 0 {
+                pad.text += "\n\(typedWord)"
+            } else {
+                // The second edit also changes the title, which the conflict didn't copy, so it doesn't continue onto
+                // the copy, which the fake can't model.
+                var lines = pad.text.components(separatedBy: "\n")
+                lines[0] += " \(typedWord)"
+                pad.text = lines.joined(separator: "\n")
+            }
             fixture.pause.fire()
             await fixture.idle()
         }
@@ -714,7 +752,7 @@ final class Walk {
         defer { server.outcome = .hold }
         var answered: [String] = []
         for _ in 0..<4 {
-            let report = try await fixture.fake.copy.queue.drain()
+            let report = try await drainFake()
             answered += report.verdicts.map(\.id)
             var conflicts = server.takeConflicts()
             guard !conflicts.isEmpty else { break }

@@ -271,7 +271,8 @@ import Testing
         let updates = fixture.fake.writes.filter { $0.kind == .updateItem }
         #expect(updates.count == 4)
         #expect(fixture.fake.writes.allSatisfy { $0.verdict == .accepted })
-        #expect(updates.map(\.baseVersion) == [0, 0, 3, 4])
+        // The fake moves the two edits queued behind the create onto the version its answer made.
+        #expect(updates.map(\.baseVersion) == [1, 1, 3, 4])
     }
 
     @Test func theCopyForgetsWritesOnceThePadHandledTheirAnswers() async throws {
@@ -801,7 +802,7 @@ import Testing
         let mine = try #require(fixture.updates(on: id).last)
         fixture.gate.holding = true
         fixture.fake.verdict = { $0.id == mine.id ? .conflicted(siblingId: copy, fields: ["body"]) : .accepted }
-        try await fixture.editElsewhere(id, body: "theirs")
+        try await fixture.editElsewhere(id, body: "theirs", title: "theirs")
         #expect(try await fixture.fake.copy.items.get(id)?.body == "theirs")
         _ = await pad.reconcileWithMarfa()?.value
         await fixture.idle()
@@ -1755,9 +1756,13 @@ struct MarfaFixture {
     }
 
     /// Changes the item as another device would: the server takes the change and the copy holds its answer.
-    func editElsewhere(_ id: String, body: String) async throws {
+    /// Another device's edit. The fake keeps it in PadPad's own queue, so one that changes only fields a conflicted edit
+    /// of PadPad's copied would continue onto the copy, which the fake can't model; a `title` keeps it apart.
+    func editElsewhere(_ id: String, body: String, title: String? = nil) async throws {
         let held = try #require(try await fake.copy.items.get(id))
-        let write = try await fake.copy.items.update(id, Edit(properties: ["body": .string(body)], baseVersion: held.version))
+        var edit = Edit(properties: ["body": .string(body)], baseVersion: held.version)
+        if let title { edit.properties["title"] = .string(title) }
+        let write = try await fake.copy.items.update(id, edit)
         try await drain()
         guard !gate.holding, fake.writes.contains(where: { $0.id == write.id && $0.verdict != nil }) else { return }
         try await heard(write.id)

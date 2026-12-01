@@ -928,6 +928,21 @@ import Testing
         #expect(!fixture.library.grantLacksType)
     }
 
+    /// The code sign-in asks for the same scopes the browser's does, so it keeps writing the type it replaces too.
+    @Test func signingInWithACodeForAnotherTypeKeepsWritingTheTypeItReplaces() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let address = try #require(fixture.settings.serverURL)
+        fixture.signIns.keptScopes = ["core.note:write", "profile.name:read"]
+        await fixture.library.chooseType("core.task")
+        try #require(fixture.library.grantLacksType)
+        _ = try #require(await fixture.library.startCodeSignIn(to: address))
+        let asked = try #require(fixture.signIns.codeScopes.last)
+        #expect(!SystemPadSignIns.lacks("core.task", in: asked), "the code sign-in didn't ask for core.task: \(asked)")
+        #expect(!SystemPadSignIns.lacks("core.note", in: asked), "the code sign-in didn't ask for core.note: \(asked)")
+        #expect(asked.contains("profile.name:read"))
+    }
+
     /// Save to is This Mac and the store still holds writes Marfa hasn't taken, as after turning Marfa off offline.
     /// Signing in for another type that the approval then leaves out must not end the sign-in those writes need, and
     /// the next sign-in still asks for the type they are of.
@@ -2625,6 +2640,7 @@ final class ScriptedSignIns: PadSignIns {
         var name: String?
         var browserSignIns = 0
         var codeSignIns = 0
+        var codeScopes: [[String]] = []
         var leftOut: [String] = []
     }
 
@@ -2661,6 +2677,8 @@ final class ScriptedSignIns: PadSignIns {
 
     var browserSignIns: Int { state.withLock { $0.browserSignIns } }
     var codeSignIns: Int { state.withLock { $0.codeSignIns } }
+    /// The scopes each code sign-in asked for.
+    var codeScopes: [[String]] { state.withLock { $0.codeScopes } }
 
     /// The scopes the next sign-ins' approvals leave out.
     var leftOut: [String] {
@@ -2692,7 +2710,10 @@ final class ScriptedSignIns: PadSignIns {
     func answers(at address: URL) async -> Bool { true }
 
     func startCodeSignIn(to address: URL, scopes: [String]) async throws -> PadCodeSignIn {
-        state.withLock { $0.codeSignIns += 1 }
+        state.withLock {
+            $0.codeSignIns += 1
+            $0.codeScopes.append(scopes)
+        }
         let leftOut = leftOut
         return PadCodeSignIn(code: "ABCD-EFGH", address: address, completeAddress: nil, expiresAt: .distantFuture,
                              finish: { leftOut })

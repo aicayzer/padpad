@@ -36,6 +36,8 @@ enum PadMarfaProblem: Equatable {
         case .storeDamaged, .wrongSchema, .unsentDiffers: self = .storeDamaged
         case .signedOut, .unauthorized: self = .signedOut
         case .unknownType, .forbidden: self = .typeNotAllowed
+        // The copy or the server refused the values, such as a property of the wrong kind for the type.
+        case .validation: self = .refused
         case .canceled, .closed, .keyChanging, .hydrationIncomplete: return nil
         default: self = error.isKeyRefusal ? .signedOut : .unavailable
         }

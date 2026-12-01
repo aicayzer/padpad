@@ -8,11 +8,12 @@ import Testing
 
 @MainActor
 @Suite struct MarfaDraftTests {
-    @Test(arguments: [PadMarfaDestination.feed, .library])
-    func firstTextCreatesAnItemInTheDestinationsTier(_ destination: PadMarfaDestination) async throws {
-        let fixture = try await MarfaFixture(destination: destination)
+    @Test(arguments: [MarfaSetup.feed, .library])
+    func firstTextCreatesAnItemInTheDestinationsTier(_ destination: MarfaSetup) async throws {
+        let fixture = try await MarfaFixture(setup: destination)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
+        let title = pad.drafts.nextNoteTitle(now: pad.currentDate())
         pad.text = "# Groceries\n\nmilk"
         fixture.pause.fire()
         _ = await pad.marfaSending?.value
@@ -20,13 +21,13 @@ import Testing
         #expect(item.type == "core.note")
         #expect(item.tier == destination.tier)
         #expect(item.body == "# Groceries\n\nmilk")
-        #expect(item.title == "Groceries")
+        #expect(item.title == title)
         #expect(fixture.creates.count == 1)
         #expect(!pad.isDirty)
     }
 
     @Test func offSendsNothing() async throws {
-        let fixture = try await MarfaFixture(destination: .off)
+        let fixture = try await MarfaFixture(setup: .off)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         pad.text = "stays on this Mac"
@@ -40,7 +41,7 @@ import Testing
     }
 
     @Test func aDestinationIsIgnoredWhileSignedOut() async throws {
-        let fixture = try await MarfaFixture(destination: .feed, signedIn: false)
+        let fixture = try await MarfaFixture(setup: .feed, signedIn: false)
         defer { fixture.cleanUp() }
         fixture.pad.text = "not signed in"
         #expect(!fixture.pad.keepsInMarfa)
@@ -49,7 +50,7 @@ import Testing
     }
 
     @Test func aPauseInTypingSendsTheLatestTextOnce() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         for text in ["h", "he", "hello"] { pad.text = text }
@@ -62,7 +63,7 @@ import Testing
     }
 
     @Test func blankTextCreatesNothing() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         fixture.pad.text = "  \n"
         fixture.pause.fire()
@@ -72,7 +73,7 @@ import Testing
     }
 
     @Test func saveMovesAFeedPadToTheLibraryAndConfirms() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         pad.text = "draft"
@@ -93,7 +94,7 @@ import Testing
     }
 
     @Test func saveInLibraryModeSendsAtOnce() async throws {
-        let fixture = try await MarfaFixture(destination: .library)
+        let fixture = try await MarfaFixture(setup: .library)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         pad.text = "now"
@@ -106,9 +107,9 @@ import Testing
     }
 
     /// The Save menu item follows `canSave`, so ⌘S works on a pad whose text Marfa already holds.
-    @Test(arguments: [PadMarfaDestination.feed, .library])
-    func saveWorksOnAPadWithNothingUnsent(_ destination: PadMarfaDestination) async throws {
-        let fixture = try await MarfaFixture(destination: destination)
+    @Test(arguments: [MarfaSetup.feed, .library])
+    func saveWorksOnAPadWithNothingUnsent(_ destination: MarfaSetup) async throws {
+        let fixture = try await MarfaFixture(setup: destination)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         _ = try await fixture.createSent("sent")
@@ -122,7 +123,7 @@ import Testing
     }
 
     @Test func richTextStaysOnThisMac() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         pad.replaceDraft(format: .rtf, text: "{\\rtf1 styled}")
@@ -135,7 +136,7 @@ import Testing
     }
 
     @Test func closingSendsWhatTypingLeft() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         pad.text = "closing"
@@ -147,7 +148,7 @@ import Testing
     }
 
     @Test func quittingSendsWhatTypingLeftWithoutAsking() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         fixture.pad.text = "quitting"
         #expect(await fixture.workspace.prepareToTerminate())
@@ -156,7 +157,7 @@ import Testing
     }
 
     @Test func newDraftSendsThePadAndStartsAFreshOne() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         pad.text = "first"
@@ -170,7 +171,7 @@ import Testing
 
     @Test(arguments: [false, true])
     func clearingAfterExpiryKeepsTheItemAndStartsAFreshPad(_ explained: Bool) async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         pad.drafts.explainedClearing = explained
@@ -189,7 +190,7 @@ import Testing
     }
 
     @Test func aPadWhoseTextDidNotReachTheCopyIsNotCleared() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let start = Date(timeIntervalSince1970: 1_790_113_017)
@@ -205,7 +206,7 @@ import Testing
     }
 
     @Test func aRefusedCreateIsNotClearedWhenItExpires() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         fixture.fake.verdict = { $0.kind == .createItem ? .refused(Refusal(reason: "refused", code: "invalid_properties")) : .accepted }
@@ -219,7 +220,7 @@ import Testing
     }
 
     @Test func aPadOfATypeTheCopyCannotTakeIsNotClearedWhenItExpires() async throws {
-        let fixture = try await MarfaFixture(destination: .feed, type: "core.journal")
+        let fixture = try await MarfaFixture(setup: .feed, type: "core.journal")
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         pad.text = "unknown type"
@@ -230,7 +231,7 @@ import Testing
     }
 
     @Test func aPadWhoseCopyCouldNotOpenIsNotClearedWhenItExpires() async throws {
-        let fixture = try await MarfaFixture(destination: .feed, openFailures: [CocoaError(.fileReadCorruptFile)],
+        let fixture = try await MarfaFixture(setup: .feed, openFailures: [CocoaError(.fileReadCorruptFile)],
                                              hydrates: false)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
@@ -254,7 +255,7 @@ import Testing
     }
 
     @Test func editsChainWithoutConflict() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         // Two edits queued behind the unsent create, then two more after each drain.
@@ -276,7 +277,7 @@ import Testing
     }
 
     @Test func theCopyForgetsWritesOnceThePadHandledTheirAnswers() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("one")
@@ -289,24 +290,34 @@ import Testing
         try await waitUntil("the copy to forget every answered write") { try await fixture.queued().isEmpty }
     }
 
-    @Test func aRenameTitlesTheItemAndHeadingMarksAreDropped() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+    /// PadPad never cuts a title it stores. Only what a window shows is shortened.
+    @Test func aRenameTitlesTheItemWithTheWholeName() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
+        // The first line never titles the note.
         pad.text = "\n## Plan  \nsteps"
-        #expect(pad.marfaTitle == "Plan")
+        #expect(pad.marfaTitle.isEmpty)
         pad.pendingName = "Trip"
         #expect(pad.marfaTitle == "Trip")
-        pad.pendingName = nil
-        pad.text = String(repeating: "x", count: 300)
-        #expect(pad.marfaTitle.count == 120)
+        let long = String(repeating: "x", count: 300)
+        pad.pendingName = long
+        #expect(pad.marfaTitle == long)
+        fixture.pause.fire()
+        await fixture.idle()
+        let create = try #require(fixture.creates.last)
+        #expect(create.body["properties"]?.object?["title"]?.string == long)
+        #expect(pad.marfaLink?.title == long)
+        #expect(pad.marfaTitle == long)
+        #expect(pad.displayName.count == 120)
+        #expect(pad.displayName.hasSuffix("…"))
     }
 }
 
 @MainActor
 @Suite struct MarfaVersionTests {
     @Test func anotherDevicesChangeReloadsAPadWithNoUnsentText() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("mine")
@@ -326,7 +337,7 @@ import Testing
     }
 
     @Test func anotherDevicesChangeMergesWithUnsentTextAsRead() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("mine")
@@ -348,7 +359,7 @@ import Testing
     }
 
     @Test func aPadDeletedElsewhereStopsSendingAndSaveKeepsItAsANewItem() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("doomed")
@@ -371,14 +382,14 @@ import Testing
         let item = try #require(try await fixture.fake.copy.items.get(newID))
         #expect(item.body == "doomed, typing more")
         #expect(item.tier == .library)
-        #expect(item.tags == ["pad"])
+        #expect(item.tags.isEmpty)
         #expect(pad.error == nil)
         #expect(!pad.isDirty)
     }
 
     @Test(arguments: [("invalid_properties", PadMarfaProblem.refused), ("contract_mismatch", .needsUpdate)])
     func aRefusedChangeKeepsTheTextAndStopsSendingUntilSave(_ code: String, _ problem: PadMarfaProblem) async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         _ = try await fixture.createSent("accepted")
@@ -405,7 +416,7 @@ import Testing
     }
 
     @Test func aRefusedCreateMakesTheNextSaveCreateAgain() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         fixture.fake.verdict = { $0.kind == .createItem ? .refused(Refusal(reason: "refused", code: "invalid_properties")) : .accepted }
@@ -423,7 +434,7 @@ import Testing
     }
 
     @Test func aConflictMovesThePadToTheCopyMarfaKept() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("mine")
@@ -448,7 +459,7 @@ import Testing
     }
 
     @Test func aTypeTheCopyDoesNotHoldSaysSo() async throws {
-        let fixture = try await MarfaFixture(destination: .feed, type: "core.journal")
+        let fixture = try await MarfaFixture(setup: .feed, type: "core.journal")
         defer { fixture.cleanUp() }
         fixture.pad.text = "unknown type"
         fixture.pause.fire()
@@ -457,18 +468,28 @@ import Testing
         #expect(fixture.fake.writes.isEmpty)
     }
 
-    /// What the owner's approval left out stays said while the server answers, until a sign-in that holds it all.
+    /// A sign-in whose approval left out writing the type isn't used: the Sign In sheet says what Marfa didn't allow, and
+    /// while Save to is Marfa on that server, the pads say it too while the server answers, until a sign-in that holds
+    /// it all.
     @Test(arguments: [false, true])
     func aSignInWhoseApprovalLeftOutAScopeSaysSo(_ withCode: Bool) async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let library = fixture.library
+        let address = try #require(fixture.settings.serverURL)
         func signIn() async throws {
-            if withCode { _ = try await library.startCodeSignIn().finish() } else { try await library.signInWithBrowser() }
+            if withCode {
+                _ = try await library.startCodeSignIn(to: address).finish()
+            } else {
+                try await library.signInWithBrowser(to: address)
+            }
             try await waitUntil("the copy to open") { library.copy != nil }
         }
         fixture.signIns.leftOut = ["core.note:write"]
-        try await signIn()
+        await #expect(throws: PadSignInOutcome.scopesLeftOut(["core.note:write"])) { try await signIn() }
+        #expect(PadSignInOutcome.scopesLeftOut(["core.note:write"]).message
+            == "Marfa didn’t allow PadPad to write core.note. Sign in again and allow it to keep your pads in Marfa.")
+        try await waitUntil("the copy to open") { library.copy != nil }
         #expect(library.scopesLeftOut == ["core.note:write"])
         #expect(library.problem == .scopesLeftOut(["core.note:write"]))
         #expect(fixture.pad.error?.text == "Marfa didn’t allow PadPad to write core.note.")
@@ -480,25 +501,56 @@ import Testing
         try await signIn()
         #expect(library.scopesLeftOut.isEmpty)
         #expect(library.problem == nil)
+        #expect(fixture.settings.saveTo == .marfa)
     }
 
-    /// The package adds `offline_access` to every request; PadPad can write without it, so it says nothing of it.
+    /// Before Save to is Marfa, a sign-in whose approval left out writing the type keeps This Mac, and only the Sign In
+    /// sheet says so.
     @Test(arguments: [false, true])
-    func aSignInLackingOnlyScopesPadPadDoesNotNeedSaysNothing(_ withCode: Bool) async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+    func aSignInLeftOutWhileOnThisMacKeepsThisMac(_ withCode: Bool) async throws {
+        let fixture = try await MarfaFixture(setup: .off, signedIn: false)
         defer { fixture.cleanUp() }
         let library = fixture.library
+        let address = try #require(fixture.settings.serverURL)
+        fixture.signIns.leftOut = ["offline_access", "core.note:write"]
+        await #expect(throws: PadSignInOutcome.scopesLeftOut(["core.note:write"])) {
+            if withCode {
+                _ = try await library.startCodeSignIn(to: address).finish()
+            } else {
+                try await library.signInWithBrowser(to: address)
+            }
+        }
+        #expect(fixture.settings.saveTo == .thisMac)
+        #expect(library.problem == nil)
+        #expect(fixture.pad.error == nil)
+    }
+
+    /// The package adds `offline_access` to every request, and PadPad never reads the owner's name to write. PadPad
+    /// can keep notes without either, so it says nothing of them.
+    @Test(arguments: [false, true])
+    func aSignInLackingOnlyScopesPadPadDoesNotNeedSaysNothing(_ withCode: Bool) async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let library = fixture.library
+        let address = try #require(fixture.settings.serverURL)
         func signIn() async throws {
-            if withCode { _ = try await library.startCodeSignIn().finish() } else { try await library.signInWithBrowser() }
+            if withCode {
+                _ = try await library.startCodeSignIn(to: address).finish()
+            } else {
+                try await library.signInWithBrowser(to: address)
+            }
             try await waitUntil("the copy to open") { library.copy != nil }
         }
-        fixture.signIns.leftOut = ["offline_access"]
+        fixture.signIns.leftOut = ["offline_access", "profile.name:read"]
         try await signIn()
         #expect(library.scopesLeftOut.isEmpty)
         #expect(library.problem == nil)
         #expect(fixture.pad.error == nil)
+        // The kept sign-in ends, so the next one asks again.
+        fixture.signIns.keptScopes = nil
         fixture.signIns.leftOut = ["offline_access", "core.note:write"]
-        try await signIn()
+        await #expect(throws: PadSignInOutcome.scopesLeftOut(["core.note:write"])) { try await signIn() }
+        try await waitUntil("the copy to open") { library.copy != nil }
         #expect(library.problem == .scopesLeftOut(["core.note:write"]))
         #expect(fixture.pad.error?.text == "Marfa didn’t allow PadPad to write core.note.")
     }
@@ -511,79 +563,957 @@ import Testing
 }
 
 @MainActor
-@Suite struct MarfaTagTests {
-    @Test func aCreateCarriesPadPadsTagThenTheDefaultTagsAndProperties() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+@Suite struct MarfaMappingTests {
+    @Test func aCreateWritesThePatternTitleTheBodyThenTheTagsAndProperties() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
-        fixture.settings.setTags(["inbox", " pad ", "work"])
-        try fixture.settings.setProperties(json: #"{"project": "alpha", "body": "replaced"}"#)
+        fixture.settings.setTags(["inbox", " work ", "inbox"])
+        try fixture.settings.setProperties(json: #"{"project": "alpha", "body": "replaced", "title": "replaced"}"#)
         let pad = fixture.pad
-        pad.text = "tagged"
+        let title = pad.drafts.nextNoteTitle(now: pad.currentDate())
+        #expect(!title.isEmpty)
+        pad.text = "# Heading\n\ntagged"
         fixture.pause.fire()
         _ = await pad.marfaSending?.value
         let item = try #require(try await fixture.item())
-        #expect(item.tags == ["pad", "inbox", "work"])
+        #expect(item.tags == ["inbox", "work"])
         #expect(item.properties["project"]?.string == "alpha")
-        #expect(item.body == "tagged")
-        // Later edits send the title and text alone.
+        #expect(item.body == "# Heading\n\ntagged")
+        // The pattern titles the note; the first line is not used.
+        #expect(item.title == title)
+        // A later edit sends only the text, and the title stays the pattern's.
         pad.text = "tagged, edited"
         fixture.pause.fire()
         _ = await pad.marfaSending?.value
         let update = try #require(fixture.fake.writes.last { $0.kind == .updateItem })
         let sent = try #require(update.body["properties"]?.object)
-        #expect(Set(sent.members.map(\.key)) == ["body", "title"])
+        #expect(Set(sent.members.map(\.key)) == ["body"])
+        #expect(pad.marfaTitle == title)
     }
 
-    @Test func listingsAndReopeningLeaveOutItemsWithoutPadPadsTag() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+    @Test func aNewNoteHasNoTagsByDefault() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
-        let other = try await fixture.fake.copy.items.create(Draft(type: "core.note", properties: ["body": "a note, not a pad"]))
-        let otherID = try #require(other.itemId)
-        let id = try await fixture.createSent("a pad")
-        #expect(try await fixture.library.pads().map(\.id) == [id])
-        #expect(try await fixture.library.searchPads("pad").map(\.id) == [id])
-        #expect(try await fixture.library.pad(otherID) == nil)
-        #expect(try await fixture.library.pad(id)?.body == "a pad")
+        #expect(fixture.settings.tags.isEmpty)
+        _ = try await fixture.createSent("untagged")
+        #expect(try await fixture.item()?.tags == [])
     }
 
-    @Test func changingTheTagAffectsNewPadsAndListingsOnly() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+    @Test func eachNoteTakesTheNextNumberOfThePattern() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
-        let old = try await fixture.createSent("old pad")
-        fixture.settings.setTag("scratch")
-        #expect(try await fixture.library.pads().isEmpty)
-        #expect(try await fixture.library.pad(old) == nil)
-        // The open pad keeps its item, and PadPad never takes the old tag away.
-        pad.text = "old pad, edited"
-        fixture.pause.fire()
-        _ = await pad.marfaSending?.value
-        #expect(try await fixture.fake.copy.items.get(old)?.tags == ["pad"])
+        let first = pad.drafts.nextNoteTitle(now: pad.currentDate())
+        _ = try await fixture.createSent("one")
+        #expect(pad.marfaLink?.title == first)
         pad.resetDocument()
-        pad.text = "new pad"
-        fixture.pause.fire()
-        _ = await pad.marfaSending?.value
-        let new = try #require(pad.marfaLink?.itemID)
-        #expect(try await fixture.fake.copy.items.get(new)?.tags == ["scratch"])
-        #expect(try await fixture.library.pads().map(\.id) == [new])
-        #expect(!fixture.fake.writes.contains { $0.kind == .removeTag || $0.kind == .replaceTags })
+        let second = pad.drafts.nextNoteTitle(now: pad.currentDate())
+        #expect(second != first)
+        _ = try await fixture.createSent("two")
+        #expect(pad.marfaLink?.title == second)
     }
 
-    @Test func theTagIsNeverEmpty() throws {
-        let defaults = try #require(UserDefaults(suiteName: "pad-marfa-tag-\(UUID().uuidString)"))
+    @Test func theDraftMappingMergesPropertiesUnderTheTitleAndBody() throws {
+        let target = PadMarfaTarget(tier: .library, type: "core.journal", tags: ["a"],
+                                    properties: ["mood": "calm", "text": "lost", "name": "lost"])
+        let draft = PadDocument.marfaDraft(PadMarfaText(title: "2026-11-30-1", body: "# Hello"), at: target, tier: .feed,
+                                           fields: (title: "name", body: "text"))
+        #expect(draft.type == "core.journal")
+        #expect(draft.tier == .feed)
+        #expect(draft.tags == ["a"])
+        #expect(draft.properties["mood"]?.string == "calm")
+        #expect(draft.properties["text"]?.string == "# Hello")
+        #expect(draft.properties["name"]?.string == "2026-11-30-1")
+    }
+
+    @Test func listingsGoByTypeAndNeverByTag() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let other = try await fixture.fake.copy.items.create(Draft(type: "core.note", properties: ["body": "made elsewhere"],
+                                                                     tags: ["elsewhere"]))
+        let otherID = try #require(other.itemId)
+        let task = try await fixture.fake.copy.items.create(Draft(type: "core.task", properties: ["title": "a task"]))
+        let taskID = try #require(task.itemId)
+        let id = try await fixture.createSent("a pad")
+        #expect(Set(try await fixture.library.notes().map(\.id)) == [id, otherID])
+        #expect(try await fixture.library.searchNotes("elsewhere").map(\.id) == [otherID])
+        #expect(Set(try await fixture.library.searchNotes("  ").map(\.id)) == [id, otherID])
+        #expect(try await fixture.library.note(taskID) == nil)
+        #expect(try await fixture.library.note(otherID)?.body == "made elsewhere")
+    }
+
+    @Test func saveAsListsOnlyTypesWithABodyFieldByLabel() {
+        let types = [
+            ItemType(id: "core.task", label: "Task", fields: [], titleField: "title", bodyField: nil),
+            ItemType(id: "core.note", label: "Note", fields: [], titleField: "title", bodyField: "body"),
+            ItemType(id: "acme.journal", label: "Journal", fields: [], titleField: "title", bodyField: "text"),
+        ]
+        #expect(PadMarfaLibrary.noteTypes(in: types).map(\.id) == ["acme.journal", "core.note"])
+    }
+
+    @Test func tagsAreTrimmedAndKeptOnce() throws {
+        let defaults = try #require(UserDefaults(suiteName: "pad-marfa-tags-\(UUID().uuidString)"))
         let settings = PadMarfaSettings(defaults: defaults)
-        #expect(settings.tag == "pad")
-        settings.setTag("  ")
-        #expect(settings.tag == "pad")
-        settings.setTag(" memo ")
-        #expect(PadMarfaSettings(defaults: defaults).tag == "memo")
+        #expect(settings.tags.isEmpty)
+        settings.setTags(PadMarfaSettings.tags(from: " inbox, ,work,inbox "))
+        #expect(PadMarfaSettings(defaults: defaults).tags == ["inbox", "work"])
+    }
+
+    @Test func aTypeRefusingAnUndeclaredPropertyShowsTheServersErrorAndKeepsTheNote() async throws {
+        let fixture = try await MarfaFixture(setup: .library)
+        defer { fixture.cleanUp() }
+        try fixture.settings.setProperties(json: #"{"mood": "calm"}"#)
+        fixture.fake.verdict = { write in
+            write.kind == .createItem
+                ? .refused(Refusal(reason: "invalid", code: "unknown_field", message: "The item has fields its type doesn't declare.",
+                                   fields: [FieldRefusal(field: "mood", message: "not declared by core.note")]))
+                : .accepted
+        }
+        let pad = fixture.pad
+        pad.text = "keep me"
+        await pad.saveToMarfa()
+        try await fixture.drain()
+        try await waitUntil("the refusal to show") { pad.error != nil }
+        let hint = try #require(pad.error?.hint)
+        #expect(hint.contains("The item has fields its type doesn't declare."))
+        #expect(hint.contains("mood: not declared by core.note"))
+        #expect(pad.text == "keep me")
+    }
+}
+
+@MainActor
+@Suite struct MarfaSaveToTests {
+    @Test func keepUntilClearedLeavesTheDraftOnThisMacUntilSave() async throws {
+        let fixture = try await MarfaFixture(setup: .untilCleared)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let title = pad.drafts.nextNoteTitle(now: pad.currentDate())
+        pad.text = "local for now"
+        #expect(!fixture.pause.isWaiting)
+        #expect(!pad.keepsInMarfa)
+        #expect(pad.savesToMarfa)
+        #expect(fixture.fake.writes.isEmpty)
+        await pad.saveToMarfa()
+        let item = try #require(try await fixture.item())
+        #expect(item.tier == .library)
+        #expect(item.title == title)
+        #expect(item.body == "local for now")
+        #expect(pad.notice == "Saved to Marfa")
+        #expect(pad.keepsInMarfa)
+    }
+
+    @Test(arguments: [PadMarfaPlace.feed, .library])
+    func saveGoesToTheSavedPlace(_ place: PadMarfaPlace) async throws {
+        let fixture = try await MarfaFixture(setup: .untilCleared)
+        defer { fixture.cleanUp() }
+        fixture.settings.saved = place
+        fixture.pad.text = "saved"
+        await fixture.pad.saveToMarfa()
+        #expect(try await fixture.item()?.tier == place.tier)
+    }
+
+    @Test func savingMovesALibraryDraftToTheFeed() async throws {
+        let fixture = try await MarfaFixture(setup: .library)
+        defer { fixture.cleanUp() }
+        fixture.settings.saved = .feed
+        _ = try await fixture.createSent("typed into the library")
+        #expect(try await fixture.item()?.tier == .library)
+        await fixture.pad.saveToMarfa()
+        try await fixture.drain()
+        #expect(try await fixture.item()?.tier == .feed)
+        #expect(fixture.creates.count == 1)
+    }
+
+    @Test func choosingFeedForDraftsSendsTheOpenDraft() async throws {
+        let fixture = try await MarfaFixture(setup: .untilCleared)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        pad.text = "now kept in Marfa"
+        #expect(!fixture.pause.isWaiting)
+        fixture.settings.drafts = .feed
+        #expect(pad.keepsInMarfa)
+        #expect(fixture.pause.isWaiting)
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        #expect(try await fixture.item()?.tier == .feed)
+        #expect(try await fixture.item()?.body == "now kept in Marfa")
+    }
+
+    @Test func choosingMarfaWithoutASignInOpensSignInAndCancelKeepsThisMac() async throws {
+        let fixture = try await MarfaFixture(setup: .off, signedIn: false)
+        defer { fixture.cleanUp() }
+        #expect(!fixture.library.chooseMarfa())
+        #expect(fixture.settings.saveTo == .thisMac)
+    }
+
+    @Test func choosingMarfaWithAUsableSignInChoosesItAtOnce() async throws {
+        let fixture = try await MarfaFixture(setup: .off)
+        defer { fixture.cleanUp() }
+        fixture.signIns.keptScopes = ["core.note:write"]
+        #expect(fixture.library.chooseMarfa())
+        #expect(fixture.settings.saveTo == .marfa)
+        await fixture.library.switching?.value
+        #expect(await fixture.library.workingCopy() != nil)
+    }
+
+    @Test func signingInChoosesMarfaAndKeepsTheAddress() async throws {
+        let fixture = try await MarfaFixture(setup: .off, signedIn: false)
+        defer { fixture.cleanUp() }
+        fixture.settings.server = ""
+        let address = try #require(PadMarfaSettings.address(from: "marfa.example.org"))
+        #expect(address.absoluteString == "https://marfa.example.org")
+        try await fixture.library.signInWithBrowser(to: address)
+        #expect(fixture.signIns.browserSignIns == 1)
+        #expect(fixture.settings.server == "https://marfa.example.org")
+        #expect(fixture.settings.saveTo == .marfa)
+        #expect(fixture.library.isSignedIn)
+        // Choosing Marfa again uses the sign-in it keeps.
+        fixture.settings.saveTo = .thisMac
+        await fixture.library.switching?.value
+        try await fixture.library.signInWithBrowser(to: address)
+        #expect(fixture.signIns.browserSignIns == 1)
+        #expect(fixture.settings.saveTo == .marfa)
+    }
+
+    /// A typed scheme says the person means that host, so a name on their own network signs in as typed. Without a
+    /// scheme, a bare word is more likely a typo than a server.
+    @Test func anAddressWithASchemeMayNameAHostWithoutADot() throws {
+        let local = try #require(PadMarfaSettings.address(from: "http://marfa-host:8080"))
+        #expect(local.host() == "marfa-host")
+        #expect(local.port == 8080)
+        #expect(PadMarfaSettings.address(from: "https://marfa-host") != nil)
+        #expect(PadMarfaSettings.address(from: "marfa-host") == nil)
+        #expect(PadMarfaSettings.address(from: "marfa-host:8080") == nil)
+        #expect(PadMarfaSettings.address(from: "localhost:8080")?.absoluteString == "https://localhost:8080")
+        #expect(PadMarfaSettings.address(from: "http://user:secret@marfa-host") == nil)
+    }
+
+    @Test func aSignInThatCantWriteTheTypeIsNotUsed() async throws {
+        let fixture = try await MarfaFixture(setup: .off, signedIn: false)
+        defer { fixture.cleanUp() }
+        fixture.signIns.keptScopes = ["core.task:write", "profile.name:read"]
+        let address = try #require(fixture.settings.serverURL)
+        let started = try await fixture.library.startCodeSignIn(to: address)
+        await #expect(throws: PadSignInOutcome.typeNotGranted) { try await started.finish() }
+        #expect(fixture.settings.saveTo == .thisMac)
+        #expect(PadSignInOutcome.typeNotGranted.message?.hasPrefix("Marfa allowed PadPad less") == true)
+        #expect(PadSignInOutcome.canceled.message == nil)
+    }
+
+    @Test func theSignInAsksToReadTheOwnersName() {
+        #expect(SystemPadSignIns.scopes(for: "core.note") == ["core.note:write", "profile.name:read"])
+        #expect(!SystemPadSignIns.types(in: ["core.note:write", "profile.name:read"]).contains("profile.name"))
+    }
+
+    @Test func theAccountRowShowsTheOwnersName() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        fixture.signIns.ownerName = "Ada Lovelace"
+        fixture.library.refreshAccountName()
+        try await waitUntil("the name to arrive") { fixture.library.accountName == "Ada Lovelace" }
+        #expect(fixture.settings.displayAddress == "marfa.example.com")
+        _ = await fixture.library.signOut { _ in true }
+        #expect(fixture.library.accountName == nil)
+    }
+
+    @Test func signingOutReturnsSaveToToThisMac() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        #expect(await fixture.library.signOut { _ in true } == .signedOut)
+        #expect(fixture.settings.saveTo == .thisMac)
+        #expect(PadMarfaSettings(defaults: fixture.defaults).saveTo == .thisMac)
+        #expect(await fixture.library.workingCopy() == nil)
+    }
+
+    @Test func signingOutFromSettingsCountsUnsentWritesAndCancelKeepsMarfa() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        fixture.store.unsent = (pads: 1, writes: 2)
+        fixture.alerts.confirms = false
+        await fixture.workspace.signOutOfMarfa()
+        #expect(fixture.alerts.alerts == [.signOutUnsent(pads: 1)])
+        #expect(fixture.settings.saveTo == .marfa)
+        #expect(fixture.signIns.signOuts == 0)
+        fixture.alerts.confirms = true
+        await fixture.workspace.signOutOfMarfa()
+        #expect(fixture.settings.saveTo == .thisMac)
+        #expect(fixture.signIns.signOuts == 1)
+        #expect(fixture.workspace.marfaError == nil)
+    }
+}
+
+@MainActor
+@Suite struct MarfaAllNotesTests {
+    @Test func aNoteOpensInItsOwnWindowAndSavesBackToItsItem() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let made = try await fixture.fake.copy.items.create(Draft(type: "core.note",
+                                                                    properties: ["title": "Elsewhere", "body": "from another app"],
+                                                                    tier: .library))
+        try await fixture.drain()
+        let id = try #require(made.itemId)
+        let item = try #require(try await fixture.library.note(id))
+        await fixture.workspace.openNote(item.id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        #expect(window.text == "from another app")
+        #expect(window.displayName == "Elsewhere")
+        #expect(window.keepsInMarfa)
+        #expect(!window.isDirty)
+        // Opening it again brings the same window forward.
+        await fixture.workspace.openNote(item.id)
+        #expect(fixture.workspace.documents.filter { $0.marfaNoteID == id }.count == 1)
+
+        let pause = ManualPause()
+        window.marfaPause = pause
+        window.text = "edited in PadPad"
+        pause.fire()
+        _ = await window.marfaSending?.value
+        try await fixture.drain()
+        let saved = try #require(try await fixture.fake.copy.items.get(id))
+        #expect(saved.body == "edited in PadPad")
+        #expect(saved.title == "Elsewhere")
+        #expect(saved.tier == .library)
+        #expect(fixture.creates.count == 1, "only the note made elsewhere was created")
+        #expect(window.marfaHoldsText())
+
+        window.text = "saved with Save"
+        await window.saveToMarfa()
+        try await fixture.drain()
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "saved with Save")
+        #expect(try await fixture.fake.copy.items.get(id)?.tier == .library)
+        #expect(window.notice == "Saved to Marfa")
+    }
+
+    @Test func historyListsNotesWhileSaveToIsMarfa() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let id = try await fixture.createSent("in history")
+        fixture.library.refreshRecentNotes()
+        try await waitUntil("History to list the note") {
+            fixture.workspace.historyItems(for: fixture.pad).contains { $0.id == "marfa:" + id }
+        }
+        fixture.settings.setup = .off
+        await fixture.library.switching?.value
+        #expect(!fixture.workspace.historyItems(for: fixture.pad).contains { $0.id.hasPrefix("marfa:") })
+    }
+
+    /// A list can show a note as it was. The window shows it as the copy holds it when it opens, so the text it counts
+    /// as safe is the note's text now, and its first edit goes on that version.
+    @Test func aNoteOpensAsTheCopyHoldsItNotAsTheListShowedIt() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let made = try await fixture.fake.copy.items.create(Draft(type: "core.note",
+                                                                    properties: ["title": "Elsewhere", "body": "listed"],
+                                                                    tier: .library))
+        try await fixture.drain()
+        let id = try #require(made.itemId)
+        let listed = try #require(try await fixture.library.note(id))
+        try await fixture.editElsewhere(id, body: "changed since")
+        await fixture.workspace.openNote(listed.id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        #expect(window.text == "changed since")
+        #expect(window.marfaLink?.typedOn == 2)
+        #expect(window.marfaHoldsText())
+        let pause = ManualPause()
+        window.marfaPause = pause
+        window.text = "changed since\nand here"
+        pause.fire()
+        _ = await window.marfaSending?.value
+        let update = try #require(fixture.updates(on: id).last)
+        #expect(update.baseVersion == 2)
+        try await fixture.drain()
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "changed since\nand here")
+    }
+
+    /// PadPad never cuts or rewrites a title it didn't make. Only what is shown is shortened.
+    @Test func aLongTitleFromMarfaStaysWholeAndEditingTheBodyLeavesIt() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let title = String(repeating: "A long title ", count: 16).trimmingCharacters(in: .whitespaces)
+        try #require(title.count > 120)
+        let made = try await fixture.fake.copy.items.create(Draft(type: "core.note",
+                                                                    properties: ["title": .string(title), "body": "start"],
+                                                                    tier: .library))
+        try await fixture.drain()
+        let id = try #require(made.itemId)
+        let listed = try #require(try await fixture.library.note(id))
+        #expect(PadWorkspace.noteName(listed).count == 120)
+        #expect(PadWorkspace.noteName(listed).hasSuffix("…"))
+        await fixture.workspace.openNote(listed.id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        #expect(window.marfaLink?.title == title)
+        #expect(window.marfaTitle == title)
+        #expect(window.editableName == title)
+        #expect(window.displayName.count == 120)
+        #expect(window.displayName.hasSuffix("…"))
+        #expect(window.marfaHoldsText())
+
+        let pause = ManualPause()
+        window.marfaPause = pause
+        window.text = "start\nA"
+        pause.fire()
+        _ = await window.marfaSending?.value
+        let first = try #require(fixture.updates(on: id).last)
+        try await fixture.drain()
+        try await fixture.heard(first.id)
+        window.text = "start\nA\nB"
+        pause.fire()
+        _ = await window.marfaSending?.value
+        let updates = fixture.updates(on: id)
+        #expect(updates.count == 2)
+        // Nobody else changed the note, so the second edit goes on the version the first made, not as read.
+        #expect(updates.last?.baseVersion == 2)
+        for update in updates {
+            let sent = PadMarfaFields(update, fields: (title: "title", body: "body")).title
+            #expect(sent == nil || sent == title, "an edit sent the title as \(sent ?? "")")
+        }
+        try await fixture.drain()
+        let saved = try #require(try await fixture.fake.copy.items.get(id))
+        #expect(saved.title == title)
+        #expect(saved.body == "start\nA\nB")
+        #expect(window.marfaHoldsText())
+    }
+
+    /// The copy's row shows text PadPad queued that Marfa hasn't taken yet. A window that opens on it takes those
+    /// writes as its own and sends nothing: it holds them, says so when Marfa refuses one, and Save sends the text.
+    @Test func aNoteWithTextMarfaHasntTakenOpensHoldingThoseWrites() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip\nfirst")
+        pad.text = "Trip\nfirst\nmore"
+        fixture.pause.fire()
+        await fixture.idle()
+        let earlier = try #require(fixture.updates(on: id).last)
+        pad.newFile(now: Date())
+        try await waitUntil("the new draft to start") { !pad.isBusy }
+        #expect(pad.marfaLink?.itemID != id)
+
+        let before = fixture.fake.writes.count
+        await fixture.workspace.openNote(id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        _ = await window.marfaSending?.value
+        #expect(window.text == "Trip\nfirst\nmore")
+        #expect(fixture.fake.writes.count == before, "opening the note sent its text again")
+        #expect(window.marfaLink?.writes == [earlier.id])
+        #expect(!window.isDirty)
+        #expect(window.marfaHoldsText())
+
+        fixture.fake.verdict = { write in
+            write.id == earlier.id ? .refused(Refusal(reason: "refused", code: "invalid_properties")) : .accepted
+        }
+        try await fixture.drain()
+        try await fixture.heard(earlier.id)
+        await fixture.library.recoveriesFinished()
+        #expect(fixture.recovered.isEmpty, "the window shows the text, so it needs no draft of its own")
+        #expect(window.marfaLink?.refused == true)
+        #expect(window.error != nil)
+        #expect(!window.marfaHoldsText())
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "Trip\nfirst")
+
+        await window.saveToMarfa()
+        try await fixture.drain()
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "Trip\nfirst\nmore")
+        #expect(window.marfaHoldsText())
+    }
+
+    /// Opening a note is read-only. The copy's row can still show text the person discarded, as with a write Marfa
+    /// answered with a spent key, which no call takes out of the queue. Opening the note never sends it.
+    @Test func openingANoteNeverSendsTextThePersonDiscarded() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("kept")
+        fixture.fake.verdict = { $0.kind == .updateItem ? .blocked(reason: .keySpent) : .accepted }
+        pad.text = "kept\nsecret"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        try await fixture.drain()
+        try await waitUntil("the pad to stop sending") { pad.marfaLink?.refused == true }
+        await fixture.library.recoveriesFinished()
+        pad.resolveUnsavedChanges = { .discard }
+        pad.newFile()
+        try await waitUntil("the new draft to start") { !pad.isBusy }
+        try #require(pad.marfaLink == nil)
+        fixture.fake.verdict = { _ in .accepted }
+
+        let before = fixture.fake.writes.count
+        await fixture.workspace.openNote(id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        _ = await window.marfaSending?.value
+        #expect(fixture.fake.writes.count == before, "opening the note queued a write")
+        #expect(!window.isDirty)
+        #expect(await window.flushToMarfa())
+        #expect(fixture.fake.writes.count == before, "a flush after opening queued a write")
+        try await fixture.drain()
+        for write in fixture.fake.writes where write.verdict == .accepted {
+            let body = write.body["properties"]?.object?["body"]?.string ?? ""
+            #expect(!body.contains("secret"), "Marfa took discarded text in \(write.id)")
+        }
+    }
+
+    /// A window that opens on a note offline sends nothing, so a rename another device makes before PadPad is back
+    /// online stands.
+    @Test func openingANoteOfflineLeavesARenameMadeElsewhere() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        #expect(pad.rename(to: "Plan"))
+        let id = try await fixture.createSent("first")
+        try #require(try await fixture.fake.copy.items.get(id)?.title == "Plan")
+        let server = TitleOnServer("Plan")
+        fixture.fake.verdict = { _ in nil }
+        pad.text = "first\nmore"
+        fixture.pause.fire()
+        await fixture.idle()
+        let waiting = try #require(fixture.updates(on: id).last)
+        try #require(waiting.body["properties"]?.object?["title"] == nil)
+        pad.newFile(now: Date())
+        try await waitUntil("the new draft to start") { !pad.isBusy }
+
+        let before = fixture.fake.writes.count
+        await fixture.workspace.openNote(id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        _ = await window.marfaSending?.value
+        #expect(fixture.fake.writes.count == before, "opening the note queued a write")
+        // Another device renames the note while this Mac is offline. Each write the server takes sets the title it
+        // carries, the last one winning.
+        server.title = "Trip"
+        fixture.fake.verdict = { write in
+            if let title = write.body["properties"]?.object?["title"]?.string { server.title = title }
+            return .accepted
+        }
+        try await fixture.drain()
+        #expect(server.title == "Trip")
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "first\nmore")
+    }
+
+    /// The copy can close and open again while a note opens. The window opens only on the copy it read.
+    @Test func aNoteOpensNothingWhenTheCopyChangedWhileItWasRead() async throws {
+        let fixture = try await MarfaFixture(setup: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let made = try await fixture.fake.copy.items.create(Draft(type: "core.note",
+                                                                    properties: ["title": "Elsewhere", "body": "text"],
+                                                                    tier: .library))
+        try await fixture.drain()
+        let id = try #require(made.itemId)
+        try await fixture.heard(made.id)
+        fixture.reads.queueAfter = { [fixture] in
+            fixture.reads.queueAfter = nil
+            fixture.settings.setup = .off
+            try await waitUntil("the copy to close") { fixture.library.copy == nil }
+            fixture.settings.setup = .feed
+            try await waitUntil("the copy to open again") { fixture.library.copy != nil }
+        }
+        await fixture.workspace.openNote(id)
+        #expect(fixture.workspace.documents.isEmpty)
+        try await waitUntil("the copy to hydrate") { fixture.library.copy != nil && fixture.library.hasHydrated }
+        await fixture.workspace.openNote(id)
+        #expect(fixture.workspace.documents.contains { $0.marfaNoteID == id })
+    }
+
+    /// A draft can take on a note's writes while a window reads the note. The window then leaves those writes to the
+    /// draft, so no write has two holders.
+    @Test func aNoteWindowLeavesWritesADraftTookOnWhileTheNoteWasRead() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        // The draft can't be kept on disk, so its writes stay in the queue, held by the draft.
+        try Data().write(to: fixture.workspace.recoveredDrafts.folder)
+        fixture.fake.verdict = { _ in nil }
+        let made = try await fixture.fake.copy.items.create(Draft(type: "core.note",
+                                                                    properties: ["title": "Elsewhere", "body": "text"],
+                                                                    tier: .library))
+        let id = try #require(made.itemId)
+        let row = try #require(try await fixture.fake.copy.items.get(id))
+        let edit = try await fixture.fake.copy.items.update(id, Edit(properties: ["body": "text\nmore"],
+                                                                     baseVersion: row.version))
+        try #require(edit.dependsOn.contains(made.id))
+        fixture.reads.queueAfter = { [fixture] in
+            fixture.reads.queueAfter = nil
+            fixture.fake.verdict = { $0.id == made.id ? .blocked(reason: .failingAlone) : nil }
+            try await fixture.drain()
+            try await fixture.heard(made.id)
+            await fixture.library.recoveriesFinished()
+        }
+        await fixture.workspace.openNote(id)
+        let draft = try #require(fixture.recovered.first)
+        let held = try #require(draft.recoveredDraft?.writes)
+        try #require(Set(held) == [made.id, edit.id])
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        #expect(window.marfaLink?.writes.isDisjoint(with: held) == true)
+    }
+
+    /// A window that opened on a note while its copy showed a write Marfa held back shows the note as Marfa holds it
+    /// once that write is withdrawn, while the window has nothing unsent.
+    @Test func aWindowShowsTheNoteAgainOnceAWriteItShowedIsWithdrawn() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let id = try await fixture.serverItem("text")
+        // The draft can't be kept on disk, so the held-back write stays in the queue until the person decides.
+        try Data().write(to: fixture.workspace.recoveredDrafts.folder)
+        fixture.fake.verdict = { _ in .blocked(reason: .failingAlone) }
+        let row = try #require(try await fixture.fake.copy.items.get(id))
+        let held = try await fixture.fake.copy.items.update(id, Edit(properties: ["body": "text\nheld back"],
+                                                                     baseVersion: row.version))
+        try await fixture.drain()
+        try await fixture.heard(held.id)
+        await fixture.library.recoveriesFinished()
+        let draft = try #require(fixture.recovered.first)
+        try #require(!draft.recoveredDraftOnDisk)
+
+        await fixture.workspace.openNote(id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        try #require(window.text == "text\nheld back")
+
+        draft.resolveUnsavedChanges = { .discard }
+        await draft.closeFileWindow()
+        await fixture.library.recoveriesFinished()
+        try #require(try await fixture.queued().contains { $0.id == held.id } == false)
+        try #require(try await fixture.fake.copy.items.get(id)?.body == "text")
+        try await waitUntil("the window to show the note as Marfa holds it") { window.text == "text" }
+        _ = await window.marfaSending?.value
+        #expect(window.marfaHoldsText())
+        #expect(!window.isDirty)
+    }
+
+    /// A closed window links to no note again, even if its link changes after it closed.
+    @Test func aClosedWindowNeverHoldsANoteAgain() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let first = try await fixture.serverItem("first")
+        let second = try await fixture.serverItem("second")
+        await fixture.workspace.openNote(first)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == first })
+        fixture.workspace.didClose(window)
+        window.marfaLink?.earlier.insert(second)
+        #expect(fixture.workspace.noteLinks.pad(linkedTo: second) == nil)
+        await fixture.workspace.openNote(second)
+        #expect(fixture.workspace.documents.contains { $0.marfaNoteID == second })
+    }
+}
+
+/// Renaming a note sends a title only when the person changed it. A title PadPad didn't make stays as it is, with any
+/// character, since only a file name has to be one the file system allows.
+@MainActor
+@Suite struct MarfaNoteTitleTests {
+    private func window(titled title: String, in fixture: MarfaFixture) async throws -> (PadDocument, String) {
+        let made = try await fixture.fake.copy.items.create(Draft(type: "core.note",
+                                                                    properties: ["title": .string(title), "body": "text"],
+                                                                    tier: .library))
+        try await fixture.drain()
+        let id = try #require(made.itemId)
+        await fixture.workspace.openNote(id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        window.marfaPause = ManualPause()
+        return (window, id)
+    }
+
+    @Test(arguments: ["Trip ", " Plan", "a:b", "a/b", "a:b ", "a/b "])
+    func aTitleLeftAsItWasSendsNothing(_ title: String) async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let (window, id) = try await window(titled: title, in: fixture)
+        let before = fixture.fake.writes.count
+        try #require(window.editableName == title)
+        #expect(window.commitName(window.editableName))
+        window.queueMarfaSend()
+        _ = await window.marfaSending?.value
+        #expect(fixture.fake.writes.count == before, "leaving the name as it was queued a write")
+        #expect(window.error == nil)
+        #expect(window.pendingName == nil)
+        #expect(window.editableName == title)
+        #expect(window.marfaHoldsText())
+        #expect(try await fixture.fake.copy.items.get(id)?.title == title)
+    }
+
+    /// The draft in the name field, and the title it sends, trimmed.
+    @Test(arguments: [("Plans: 2027/Q1 ", "Plans: 2027/Q1"), ("Trip", "Trip")])
+    func aChangedTitleIsSentAsTyped(_ draft: String, _ typed: String) async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let (window, id) = try await window(titled: "Trip ", in: fixture)
+        #expect(window.commitName(draft))
+        #expect(window.error == nil)
+        #expect(window.editableName == typed)
+        #expect(window.isDirty || !window.marfaHoldsText())
+        window.queueMarfaSend()
+        _ = await window.marfaSending?.value
+        let update = try #require(fixture.updates(on: id).last)
+        #expect(update.body["properties"]?.object?["title"]?.string == typed)
+        try await fixture.drain()
+        #expect(try await fixture.fake.copy.items.get(id)?.title == typed)
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "text")
+    }
+
+    @Test func anEmptyTitleIsAnError() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let (window, _) = try await window(titled: "Trip", in: fixture)
+        let before = fixture.fake.writes.count
+        #expect(!window.commitName("  "))
+        #expect(window.error != nil)
+        #expect(window.editableName == "Trip")
+        window.queueMarfaSend()
+        _ = await window.marfaSending?.value
+        #expect(fixture.fake.writes.count == before)
+    }
+
+    /// A quick pad headed for Marfa is named as a note, before it has an item: with any character and at any length,
+    /// as Marfa takes it, whether it is sent as it is typed or only when it is saved.
+    @Test(arguments: [MarfaSetup.feed, .untilCleared])
+    func aPadHeadedForMarfaIsNamedAsANoteBeforeItHasAnItem(_ setup: MarfaSetup) async throws {
+        let fixture = try await MarfaFixture(setup: setup)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        try #require(pad.marfaLink == nil)
+        let title = "Plans: 2027/Q1 " + String(repeating: "x", count: 300)
+        #expect(pad.commitName(title))
+        #expect(pad.error == nil)
+        #expect(pad.editableName == title)
+        #expect(pad.displayName == PadDocument.shownTitle(title))
+        pad.text = "steps"
+        if setup == .untilCleared {
+            await pad.saveToMarfa()
+        } else {
+            fixture.pause.fire()
+            await fixture.idle()
+        }
+        let create = try #require(fixture.creates.last)
+        #expect(create.body["properties"]?.object?["title"]?.string == title)
+    }
+
+    /// A quick pad kept in Marfa can be titled with characters a file name can't hold. Saving it as a file uses the
+    /// name Save would give it instead.
+    @Test func aTitleThatCantBeAFileNameSavesUnderTheGeneratedName() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        _ = try await fixture.createSent("text")
+        #expect(pad.commitName("a: b"))
+        #expect(pad.error == nil)
+        let url = try pad.shareableURL(in: fixture.root)
+        #expect(url.lastPathComponent != "a: b.md")
+        #expect(!url.lastPathComponent.contains(":"))
+    }
+}
+
+/// The title the server holds, as each write it takes leaves it.
+final class TitleOnServer: Sendable {
+    private let state: Mutex<String>
+
+    init(_ title: String) { state = Mutex(title) }
+
+    var title: String {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
+}
+
+/// A Marfa note has at most one open pad, so two pads never write over each other's text in one item.
+@MainActor
+@Suite struct MarfaOnePadPerNoteTests {
+    /// The quick pad keeps its item while it shows rich text, so opening that note brings the quick pad forward.
+    @Test func aNoteTheQuickPadKeepsInRichTextBringsTheQuickPadForward() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip\nquick")
+        let listed = try #require(try await fixture.library.note(id))
+        pad.replaceDraft(format: .rtf, text: "{\\rtf1 styled}")
+        try #require(!pad.keepsInMarfa)
+        await fixture.workspace.openNote(listed.id)
+        #expect(fixture.workspace.documents.isEmpty)
+        #expect(pad.marfaLink?.itemID == id)
+        // Back in Markdown, the quick pad goes on in its item, and nothing else writes to it.
+        pad.replaceDraft(format: .md, text: "Trip\nquick\nmore")
+        fixture.pause.fire()
+        await fixture.idle()
+        #expect(fixture.creates.count == 1)
+        #expect(fixture.updates(on: id).count == 1)
+    }
+
+    /// All Notes may stay open while Save to changes. While Save to is This Mac it opens nothing, and once Marfa is
+    /// on again a note the quick pad goes on in brings the quick pad forward.
+    @Test func allNotesOpensNothingWhileSaveToIsThisMac() async throws {
+        let fixture = try await MarfaFixture(setup: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip\nquick")
+        let other = try await fixture.serverItem("other")
+        let listed = try #require(try await fixture.library.note(id))
+        let otherListed = try #require(try await fixture.library.note(other))
+        fixture.settings.setup = .off
+        try await waitUntil("the copy to close") { fixture.library.copy == nil }
+        await fixture.library.switching?.value
+        await fixture.library.keptWritesDrained()
+        await fixture.workspace.openNote(listed.id)
+        await fixture.workspace.openNote(otherListed.id)
+        #expect(fixture.workspace.documents.isEmpty)
+        fixture.settings.setup = .feed
+        try await waitUntil("the copy to hydrate") { fixture.library.copy != nil && fixture.library.hasHydrated }
+        await fixture.idle()
+        await fixture.workspace.openNote(listed.id)
+        #expect(fixture.workspace.documents.isEmpty)
+        #expect(pad.marfaLink?.itemID == id)
+        pad.text += "\nafter"
+        fixture.pause.fire()
+        await fixture.idle()
+        #expect(fixture.updates(on: id).count == 1)
+    }
+
+    /// A conflict puts the quick pad's text in a copy. When a window already shows that copy, the quick pad doesn't
+    /// follow it: it says Marfa kept both and sends all of its text to a new item.
+    @Test func aConflictCopyAnotherWindowShowsStartsANewItem() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("mine")
+        let copy = try await fixture.serverItem("mine, conflicting")
+        let copyListed = try #require(try await fixture.library.note(copy))
+        await fixture.workspace.openNote(copyListed.id)
+        let window = try #require(fixture.workspace.documents.first)
+        fixture.fake.verdict = { $0.kind == .updateItem ? .conflicted(siblingId: copy, fields: ["body"]) : .accepted }
+        pad.text = "mine, conflicting"
+        fixture.pause.fire()
+        await fixture.idle()
+        try await fixture.drain()
+        let update = try #require(fixture.updates(on: id).last)
+        try await fixture.heard(update.id)
+        #expect(pad.marfaLink?.itemID != copy)
+        #expect(window.marfaLink?.itemID == copy)
+        #expect(pad.error == PadDocument.keptBoth)
+        fixture.fake.verdict = { _ in .accepted }
+        fixture.pause.fire()
+        await fixture.idle()
+        let created = try #require(fixture.creates.last)
+        #expect(created.itemId != copy)
+        #expect(created.body["properties"]?.object?["body"]?.string == "mine, conflicting")
+        #expect(pad.marfaLink?.itemID == created.itemId)
+    }
+
+    /// A conflict can leave a pad in rich text with no item, its text kept in a copy another window shows. That pad
+    /// lets the copy forget answers about notes it never wrote to, and once it is kept in Marfa again it says Marfa
+    /// kept both and sends its text to a new item.
+    @Test func aPadLeftWithNoItemLetsOtherWindowsAnswersGo() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("mine")
+        let copy = try await fixture.serverItem("mine, conflicting")
+        let copyListed = try #require(try await fixture.library.note(copy))
+        await fixture.workspace.openNote(copyListed.id)
+        let window = try #require(fixture.workspace.documents.first)
+        fixture.fake.verdict = { $0.kind == .updateItem && $0.itemId == id
+            ? .conflicted(siblingId: copy, fields: ["body"]) : .accepted }
+        pad.text = "mine, conflicting"
+        fixture.pause.fire()
+        await fixture.idle()
+        pad.replaceDraft(format: .rtf, text: "{\\rtf1 styled}")
+        try #require(!pad.keepsInMarfa)
+        try await fixture.drain()
+        let update = try #require(fixture.updates(on: id).last)
+        try await fixture.heard(update.id)
+        try #require(pad.marfaLink?.itemID == nil)
+        #expect(window.marfaLink?.itemID == copy)
+
+        let pause = ManualPause()
+        window.marfaPause = pause
+        window.text = "mine, conflicting\nin the window"
+        pause.fire()
+        _ = await window.marfaSending?.value
+        let edit = try #require(fixture.updates(on: copy).last)
+        try await fixture.drain()
+        try await fixture.heard(edit.id)
+        try await waitUntil("the copy to forget the window's answered write") {
+            try await !fixture.queued().contains { $0.id == edit.id }
+        }
+
+        pad.replaceDraft(format: .md, text: "mine, conflicting\nmore")
+        fixture.pause.fire()
+        await fixture.idle()
+        #expect(pad.error == PadDocument.keptBoth)
+        let created = try #require(fixture.creates.last)
+        #expect(created.itemId != copy)
+        #expect(created.body["properties"]?.object?["body"]?.string == "mine, conflicting\nmore")
+        #expect(pad.marfaLink?.itemID == created.itemId)
+    }
+
+    /// One pad's look through the queue forgets a write only once every pad lets it go: here the quick pad's create,
+    /// answered before the quick pad knows its item.
+    @Test func aNoteWindowLeavesTheQuickPadsAnswersInTheQueue() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let other = try await fixture.serverItem("other")
+        let otherListed = try #require(try await fixture.library.note(other))
+        await fixture.workspace.openNote(otherListed.id)
+        let window = try #require(fixture.workspace.documents.first)
+        fixture.reads.writeAfter = { write in
+            guard write.kind == .createItem else { return }
+            fixture.reads.writeAfter = nil
+            try await fixture.drain()
+            _ = await window.reconcileWithMarfa()?.value
+            await settleRunLoop()
+            #expect(try await fixture.queued().contains { $0.id == write.id },
+                    "the window forgot the quick pad's create before the quick pad heard it")
+        }
+        pad.text = "quick"
+        fixture.pause.fire()
+        await fixture.idle()
+        #expect(fixture.reads.writeAfter == nil)
+        #expect(pad.marfaHoldsText())
+    }
+
+    /// A note window saved as a file keeps its text there and lets go of the note, so opening the note opens it anew.
+    @Test func aNoteWindowSavedAsAFileLetsGoOfTheNote() async throws {
+        let fixture = try await MarfaFixture(setup: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let id = try await fixture.serverItem("noted")
+        let listed = try #require(try await fixture.library.note(id))
+        await fixture.workspace.openNote(listed.id)
+        let window = try #require(fixture.workspace.documents.first)
+        fixture.settings.setup = .off
+        try await waitUntil("the copy to close") { fixture.library.copy == nil }
+        await fixture.library.switching?.value
+        await fixture.library.keptWritesDrained()
+        window.save()
+        #expect(window.url != nil)
+        #expect(window.marfaLink == nil)
+        #expect(window.marfaNoteID == nil)
+        fixture.settings.setup = .feed
+        try await waitUntil("the copy to hydrate") { fixture.library.copy != nil && fixture.library.hasHydrated }
+        await fixture.workspace.openNote(listed.id)
+        #expect(fixture.workspace.documents.count == 2)
+        #expect(fixture.workspace.documents.last?.marfaNoteID == id)
+    }
+
+    /// Save on a quick pad that keeps its item while it shows rich text converts it, as changing its format does, and
+    /// goes on in its item, where Saved says.
+    @Test func saveOnALinkedRichTextPadConvertsAndGoesOnInItsItem() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip\nquick")
+        pad.replaceDraft(format: .rtf, text: "{\\rtf1 styled}")
+        pad.editorConversion = { _ in PadConversion(text: "Trip\nquick, styled", changes: []) }
+        try #require(pad.savesToMarfa)
+        await pad.saveToMarfa()
+        #expect(pad.currentFormat == .md)
+        #expect(pad.keepsInMarfa)
+        #expect(pad.marfaLink?.itemID == id)
+        #expect(fixture.creates.count == 1)
+        let update = try #require(fixture.updates(on: id).last)
+        #expect(update.body["properties"]?.object?["body"]?.string == "Trip\nquick, styled")
+        #expect(pad.notice == "Saved to Marfa")
+        try await fixture.drain()
+        #expect(try await fixture.fake.copy.items.get(id)?.tier == .library)
     }
 }
 
 @MainActor
 @Suite struct MarfaSignOutTests {
     @Test func signingOutWithUnsentChangesAsksFirstAndKeepsThemWhenDeclined() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         fixture.store.unsent = (pads: 2, writes: 5)
         var asked: [Int] = []
@@ -600,7 +1530,7 @@ import Testing
     }
 
     @Test func signingOutRemovesExactlyTheWritesShownAndKeepsThePadAsADraft() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         pad.text = "unsent"
@@ -619,7 +1549,7 @@ import Testing
     }
 
     @Test func signingOutWithNothingUnsentAsksNothing() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         var asked = false
         let result = await fixture.library.signOut { _ in
@@ -632,7 +1562,7 @@ import Testing
     }
 
     @Test func aFailedSignOutReopensTheCopyWithEveryWrite() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         fixture.signIns.failSignOut = true
         let result = await fixture.library.signOut { _ in true }
@@ -643,20 +1573,19 @@ import Testing
     }
 
     @Test func resetAppStopsWhenThePersonKeepsUnsentChanges() async throws {
-        let fixture = try await MarfaFixture(destination: .library)
+        let fixture = try await MarfaFixture(setup: .library)
         defer { fixture.cleanUp() }
         fixture.store.unsent = (pads: 1, writes: 1)
         await fixture.workspace.resetApp()
         #expect(fixture.alerts.alerts == [.signOutUnsent(pads: 1)])
-        #expect(fixture.settings.destination == .library)
+        #expect(fixture.settings.setup == .library)
         #expect(fixture.signIns.signOuts == 0)
         #expect(fixture.workspace.resetError == nil)
     }
 
     @Test func resetSignsOutAndRestoresEveryMarfaSetting() async throws {
-        let fixture = try await MarfaFixture(destination: .library, type: "core.journal")
+        let fixture = try await MarfaFixture(setup: .library, type: "core.journal")
         defer { fixture.cleanUp() }
-        fixture.settings.setTag("scratch")
         fixture.settings.setTags(["inbox"])
         try fixture.settings.setProperties(json: #"{"project": "alpha"}"#)
         let result = await fixture.library.reset { _ in true }
@@ -664,10 +1593,9 @@ import Testing
         #expect(fixture.signIns.signOuts == 1)
         let reread = PadMarfaSettings(defaults: fixture.defaults)
         for settings in [fixture.settings, reread] {
-            #expect(settings.destination == .off)
+            #expect(settings.setup == .off)
             #expect(settings.server.isEmpty)
             #expect(settings.type == "core.note")
-            #expect(settings.tag == "pad")
             #expect(settings.tags.isEmpty)
             #expect(settings.properties.isEmpty)
         }
@@ -700,10 +1628,6 @@ import Testing
             == "me.cyzr.pad:/signed-in")
         #expect(SystemPadSignIns(bundleIdentifier: "me.cyzr.pad.dev", keychain: MemoryKeychain().keychain).redirectAddress
             == "me.cyzr.pad.dev:/signed-in")
-    }
-
-    @Test func padPadAsksOnlyToWriteThePadsType() {
-        #expect(SystemPadSignIns.scopes(for: "core.note") == ["core.note:write"])
     }
 
     @Test func aGrantThatLacksTheTypeIsDetected() {
@@ -745,7 +1669,7 @@ import Testing
 @MainActor
 @Suite struct MarfaConflictTests {
     @Test func anAnswerDuringASendsReadSendsTheTextToMarfasCopyInstead() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let copy = try await fixture.serverItem("edit 1")
@@ -780,7 +1704,7 @@ import Testing
     }
 
     @Test func anAnswerDuringAReconcileMovesThePadToMarfasCopy() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let copy = try await fixture.serverItem("edit 1")
@@ -805,15 +1729,18 @@ import Testing
     }
 
     @Test func aSecondConflictOnTheOriginalMovesThePadToTheNewerCopy() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let first = try await fixture.serverItem("edit 1")
         let second = try await fixture.serverItem("edit 2")
         let id = try await fixture.createSent("mine")
         fixture.fake.verdict = { $0.kind == .updateItem ? nil : .accepted }
+        // Each edit renames the pad too, so the later edit doesn't only continue the conflicted body, which the fake
+        // can't model.
         for text in ["edit 1", "edit 2"] {
             pad.text = text
+            try #require(pad.rename(to: text))
             fixture.pause.fire()
             _ = await pad.marfaSending?.value
         }
@@ -839,7 +1766,7 @@ import Testing
     /// fake refuses to model, so the queue read stands in for it. The pad's text counts as safe on the copy once a read
     /// shows the edit there.
     @Test func anEditTheCoreMovedOntoAConflictsCopyCountsThere() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let copy = try await fixture.serverItem("two")
@@ -869,7 +1796,7 @@ import Testing
     }
 
     @Test func aConflictNotYetHeardIsFollowedInsteadOfAnotherDevicesText() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let copy = try await fixture.serverItem("edit 1")
@@ -905,7 +1832,7 @@ import Testing
     }
 
     @Test func aPadDoesNotReloadAnotherDevicesTextWhileItsOwnWriteIsUnanswered() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("mine")
@@ -924,7 +1851,7 @@ import Testing
     }
 
     @Test func adoptingMarfasCopySendsTheTextTypedSince() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let copy = try await fixture.serverItem("edit 1")
@@ -961,7 +1888,7 @@ import Testing
 @MainActor
 @Suite struct MarfaToFileTests {
     @Test func copyPathSavesAPadKeptInMarfaAsAFileAndStopsSending() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         _ = try await fixture.createSent("kept")
@@ -974,7 +1901,7 @@ import Testing
     }
 
     @Test func shareOffersSaveAsForAPadKeptInMarfa() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         _ = try await fixture.createSent("kept")
@@ -989,7 +1916,7 @@ import Testing
     /// Save As from Share takes the same path.
     @Test(arguments: [false, true])
     func saveAsSavesAPadKeptInMarfaAsAFileAndStopsSending(fromShare: Bool) async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         _ = try await fixture.createSent("kept")
@@ -1000,7 +1927,7 @@ import Testing
     }
 
     @Test func saveAsCancelsTheSendTypingLeft() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("kept")
@@ -1014,7 +1941,7 @@ import Testing
     }
 
     @Test func aSendInFlightWhenThePadBecomesAFileSendsNothing() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("kept")
@@ -1040,7 +1967,7 @@ import Testing
 
     @Test(arguments: answers)
     func anAnswerAfterThePadBecameAFileChangesNothing(_ verdict: Verdict) async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("kept")
@@ -1064,7 +1991,7 @@ import Testing
     }
 
     @Test func aDeleteReadAfterThePadBecameAFileChangesNothing() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("kept")
@@ -1083,7 +2010,7 @@ import Testing
     }
 
     @Test func anotherDevicesChangeReadAfterThePadBecameAFileLeavesTheFile() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("mine")
@@ -1117,7 +2044,7 @@ import Testing
 @MainActor
 @Suite struct MarfaLibraryTests {
     @Test func offWithUnsentWritesOpensTheStoreOnlyToSendThem() async throws {
-        let fixture = try await MarfaFixture(destination: .off, unsent: (pads: 1, writes: 2))
+        let fixture = try await MarfaFixture(setup: .off, unsent: (pads: 1, writes: 2))
         defer { fixture.cleanUp() }
         try await waitUntil("the store to close after sending") {
             do {
@@ -1135,7 +2062,7 @@ import Testing
     }
 
     @Test func offWithNothingUnsentOpensNothing() async throws {
-        let fixture = try await MarfaFixture(destination: .off)
+        let fixture = try await MarfaFixture(setup: .off)
         defer { fixture.cleanUp() }
         try await waitUntil("the library to read the store") { fixture.log.all.contains("unsent") }
         #expect(fixture.log.all == ["unsent"])
@@ -1144,10 +2071,10 @@ import Testing
     }
 
     @Test func turningMarfaOnStartsTheLibrary() async throws {
-        let fixture = try await MarfaFixture(destination: .off)
+        let fixture = try await MarfaFixture(setup: .off)
         defer { fixture.cleanUp() }
         try await waitUntil("the library to read the store") { fixture.log.all.contains("unsent") }
-        fixture.settings.destination = .feed
+        fixture.settings.setup = .feed
         try await waitUntil("the copy to hydrate") { fixture.library.hasHydrated }
         #expect(fixture.log.all.first == "unsent")
         #expect(fixture.log.count("open") == 1)
@@ -1161,9 +2088,9 @@ import Testing
     }
 
     @Test func turningMarfaOffStopsFollowing() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
-        fixture.settings.destination = .off
+        fixture.settings.setup = .off
         try await waitUntil("the copy to close") { fixture.library.copy == nil && fixture.log.all.last == "unsent" }
         await fixture.library.switching?.value
         #expect(fixture.library.isSignedIn)
@@ -1174,13 +2101,13 @@ import Testing
     }
 
     @Test func turningMarfaOffLeavesAPadKeptThereAsALocalDraft() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         _ = try await fixture.createSent("kept")
         #expect(!pad.isDirty)
         let id = try #require(pad.marfaLink?.itemID)
-        fixture.settings.destination = .off
+        fixture.settings.setup = .off
         #expect(!pad.keepsInMarfa)
         #expect(pad.marfaLink?.itemID == id)
         #expect(pad.text == "kept")
@@ -1197,18 +2124,18 @@ import Testing
 
     /// Turns Marfa off, then runs `whileOff` on the fake, which stays open, then turns Marfa on again.
     private func offAndOn(_ fixture: MarfaFixture, whileOff: () async throws -> Void = {}) async throws {
-        fixture.settings.destination = .off
+        fixture.settings.setup = .off
         try await waitUntil("the copy to close") { fixture.library.copy == nil }
         await fixture.library.switching?.value
         await fixture.library.keptWritesDrained()
         try await whileOff()
-        fixture.settings.destination = .feed
+        fixture.settings.setup = .feed
         try await waitUntil("the copy to hydrate") { fixture.library.copy != nil && fixture.library.hasHydrated }
         await fixture.idle()
     }
 
     @Test func turningMarfaOffAndOnAgainGoesOnInTheSameItem() async throws {
-        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        let fixture = try await MarfaFixture(setup: .feed, reopens: true)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("Trip\nfirst")
@@ -1224,7 +2151,7 @@ import Testing
     }
 
     @Test func turningMarfaOnAgainAfterAnotherDeviceRenamedThePadSendsItAsReadOnItsVersion() async throws {
-        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        let fixture = try await MarfaFixture(setup: .feed, reopens: true)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("Trip\nfirst")
@@ -1242,7 +2169,7 @@ import Testing
     }
 
     @Test func turningMarfaOnAgainAfterThePadWasDeletedElsewhereKeepsItAsANewItem() async throws {
-        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        let fixture = try await MarfaFixture(setup: .feed, reopens: true)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("Trip\nfirst")
@@ -1260,7 +2187,7 @@ import Testing
     }
 
     @Test func aPadClearedWhileMarfaWasOffStartsANewItem() async throws {
-        let fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        let fixture = try await MarfaFixture(setup: .feed, reopens: true)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         pad.drafts.explainedClearing = true
@@ -1279,27 +2206,27 @@ import Testing
     }
 
     @Test func movingBetweenFeedAndLibraryKeepsTheCopy() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
-        fixture.settings.destination = .library
+        fixture.settings.setup = .library
         #expect(fixture.library.switching == nil)
         #expect(fixture.library.copy != nil)
         #expect(fixture.log.count("open") == 1)
     }
 
     @Test func marfasProblemsShowOnlyWhileThePadChoosesMarfa() async throws {
-        let off = try await MarfaFixture(destination: .off, failLookup: true)
+        let off = try await MarfaFixture(setup: .off, failLookup: true)
         defer { off.cleanUp() }
         #expect(off.library.problem == .signedOut)
         #expect(off.pad.error == nil)
-        let feed = try await MarfaFixture(destination: .feed, failLookup: true)
+        let feed = try await MarfaFixture(setup: .feed, failLookup: true)
         defer { feed.cleanUp() }
         #expect(feed.library.problem == .signedOut)
         #expect(feed.pad.error == PadMarfaProblem.signedOut.message)
     }
 
     @Test func whileTheSignInIsRefusedAPadSaysItWaitsAndANewPadSaysWhy() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let waiting = "Not sent. PadPad sends it when you sign in to Marfa again."
@@ -1326,7 +2253,7 @@ import Testing
     }
 
     @Test func aWriteWaitingForASignInIsNeverCalledKept() async throws {
-        let fixture = try await MarfaFixture(destination: .feed)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         fixture.fake.verdict = { _ in .blocked(reason: .credentialRefused) }
@@ -1343,7 +2270,7 @@ import Testing
 
     @Test func aFailedHydrationAfterASetAsideIsTriedAgainAndThenSends() async throws {
         let failure = MarfaError.serverTooOld(served: "0.1", oldest: "0.2", message: "")
-        let fixture = try await MarfaFixture(destination: .feed, openFailures: [MarfaSetAsideTests.damaged],
+        let fixture = try await MarfaFixture(setup: .feed, openFailures: [MarfaSetAsideTests.damaged],
                                              hydrateFailures: [failure, failure])
         defer { fixture.cleanUp() }
         try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
@@ -1353,16 +2280,16 @@ import Testing
     }
 
     @Test func turningMarfaOnWhileKeptWritesDrainCancelsTheDrain() async throws {
-        let fixture = try await MarfaFixture(destination: .off, unsent: (pads: 1, writes: 2), drain: .blocksFirst)
+        let fixture = try await MarfaFixture(setup: .off, unsent: (pads: 1, writes: 2), drain: .blocksFirst)
         defer { fixture.cleanUp() }
         try await waitUntil("the kept writes to start draining") { fixture.log.all.contains("drain") }
-        fixture.settings.destination = .feed
+        fixture.settings.setup = .feed
         try await waitUntil("the copy to open") { fixture.library.copy != nil }
         #expect(Array(fixture.log.all.prefix(5)) == ["unsent", "open", "drain", "drain canceled", "open"])
     }
 
     @Test func theOffDrainHandsItsAnswersToThePad() async throws {
-        let fixture = try await MarfaFixture(destination: .off, unsent: (pads: 1, writes: 1), drain: .real,
+        let fixture = try await MarfaFixture(setup: .off, unsent: (pads: 1, writes: 1), drain: .real,
                                              before: { fake in
             _ = try await fake.copy.items.create(Draft(type: "core.note", properties: ["body": .string("kept")],
                                                        tags: ["pad"], tier: .feed))
@@ -1374,7 +2301,7 @@ import Testing
     }
 
     @Test func aCopyStillDamagedAfterSettingItAsideSaysSo() async throws {
-        let fixture = try await MarfaFixture(destination: .feed, openFailures: [MarfaSetAsideTests.damaged, MarfaSetAsideTests.damaged],
+        let fixture = try await MarfaFixture(setup: .feed, openFailures: [MarfaSetAsideTests.damaged, MarfaSetAsideTests.damaged],
                                              hydrates: false)
         defer { fixture.cleanUp() }
         try await waitUntil("the library to give up") { fixture.library.problem == .storeDamaged }
@@ -1408,6 +2335,9 @@ final class ScriptedSignIns: PadSignIns {
         var signOuts = 0
         var failSignOut = false
         var failLookup = false
+        var scopes: [String]?
+        var name: String?
+        var browserSignIns = 0
         var leftOut: [String] = []
     }
 
@@ -1430,6 +2360,20 @@ final class ScriptedSignIns: PadSignIns {
 
     func use(_ server: Server?) { state.withLock { $0.server = server } }
 
+    /// The scopes the kept sign-in reports. Nil reports none, as an older sign-in does.
+    var keptScopes: [String]? {
+        get { state.withLock { $0.scopes } }
+        set { state.withLock { $0.scopes = newValue } }
+    }
+
+    /// The owner's name Marfa gives.
+    var ownerName: String? {
+        get { state.withLock { $0.name } }
+        set { state.withLock { $0.name = newValue } }
+    }
+
+    var browserSignIns: Int { state.withLock { $0.browserSignIns } }
+
     /// The scopes the next sign-ins' approvals leave out.
     var leftOut: [String] {
         get { state.withLock { $0.leftOut } }
@@ -1442,8 +2386,22 @@ final class ScriptedSignIns: PadSignIns {
             return $0.server
         }
     }
-    func scopes(at address: URL) throws -> [String]? { nil }
-    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String] { leftOut }
+    func scopes(at address: URL) throws -> [String]? { state.withLock { $0.scopes } }
+
+    /// Keeps a sign-in for `address` that writes `type`, less what the approval left out, as approving the browser's
+    /// page does.
+    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String] {
+        let server = try Server(url: address, key: "test-key")
+        return state.withLock { state in
+            state.browserSignIns += 1
+            state.server = server
+            state.scopes = Self.scopes(for: type).filter { !state.leftOut.contains($0) }
+            return state.leftOut
+        }
+    }
+
+    func name(at address: URL) async -> String? { state.withLock { $0.server == nil ? nil : $0.name } }
+    func answers(at address: URL) async -> Bool { true }
 
     func startCodeSignIn(to address: URL, type: String) async throws -> PadCodeSignIn {
         let leftOut = leftOut
@@ -1456,6 +2414,7 @@ final class ScriptedSignIns: PadSignIns {
             if $0.failSignOut { throw URLError(.notConnectedToInternet) }
             $0.signOuts += 1
             $0.server = nil
+            $0.scopes = nil
         }
         return .endedAtServer
     }
@@ -1556,19 +2515,68 @@ final class ScriptedReads {
     var writeBefore: (@MainActor (PadMarfaWrite) async throws -> Void)?
     /// Runs after a pad's write is queued, before the pad learns of it.
     var writeAfter: (@MainActor (QueuedWrite) async throws -> Void)?
+    /// The fake whose rows the reads correct.
+    var fake: FakeCopy?
+    /// The writes taken out of the queue by a withdraw, the fake's own and those it can't withdraw.
+    var withdrawn: Set<String> = []
 
     func read(_ id: String, in copy: WorkingCopy) async throws -> Item? {
         try await before?(id)
-        let row = hidden.contains(id) ? nil : try await copy.items.get(id)
+        let row = hidden.contains(id) ? nil : try await self.row(id, in: copy)
         try await after?(id)
         return row
     }
 
+    /// The item as the real copy holds it. The core lays over an item only the writes still in its queue that wait:
+    /// unanswered, blocked or dead (`laying.rs`, `lay_waiting_writes_over`). The fake also lays a conflicted write, and
+    /// a dead write it can't withdraw, so an item such a write touched is laid again from its writes without them. An
+    /// item no write in the fake made is left as the fake holds it.
+    func row(_ id: String, in copy: WorkingCopy) async throws -> Item? {
+        guard var row = try await copy.items.get(id) else { return nil }
+        guard let fake else { return row }
+        let writes = fake.writes.filter { $0.itemId == id }
+        let laidByFakeOnly = { (write: QueuedWrite) -> Bool in
+            if case .conflicted? = write.verdict { return true }
+            return self.withdrawn.contains(write.id)
+        }
+        guard writes.contains(where: laidByFakeOnly), writes.contains(where: { $0.kind == .createItem }) else { return row }
+        // A create withdrawn before the server took it leaves no item.
+        if writes.contains(where: { $0.kind == .createItem && laidByFakeOnly($0) }) { return nil }
+        var properties = JSONObject()
+        for write in writes where !laidByFakeOnly(write) {
+            if case .refused? = write.verdict { continue }
+            switch write.kind {
+            case .createItem, .updateItem:
+                for name in write.body["clear_properties"]?.array ?? [] {
+                    if let name = name.string { properties[name] = nil }
+                }
+                for member in write.body["properties"]?.object?.members ?? [] { properties[member.key] = member.value }
+            default: break
+            }
+        }
+        row.properties = properties
+        row.title = properties["title"]?.string
+        row.body = properties["body"]?.string
+        return row
+    }
+
     func readQueue(of copy: WorkingCopy) async throws -> [QueuedWrite] {
-        var writes = try await copy.queue.all()
+        var writes = try await copy.queue.all().filter { !withdrawn.contains($0.id) }
         try await queueAfter?()
         if let queueShows { writes = writes.map(queueShows) }
         return writes
+    }
+
+    /// Withdraws as the core does: a dead write too, which the fake keeps (`model.rs`, `withdrawable`). Such a write
+    /// stays in the fake's queue, so the reads leave it out from now on.
+    func withdraw(_ id: String, in copy: WorkingCopy) async throws -> [String] {
+        var taken = try await copy.queue.withdraw(id)
+        if taken.isEmpty, case .dead? = fake?.writes.first(where: { $0.id == id })?.verdict, !withdrawn.contains(id) {
+            taken = [id]
+            fake?.send(Change(origin: .refreshed(.withdrawn), itemId: nil, edgeId: nil))
+        }
+        withdrawn.formUnion(taken)
+        return taken
     }
 
     func queue(_ write: PadMarfaWrite, in copy: WorkingCopy) async throws -> QueuedWrite {
@@ -1609,6 +2617,45 @@ final class AnswerGate {
     }
 }
 
+/// The Files settings a test starts from: Save to This Mac (`off`), or Marfa with drafts kept in the feed, in the
+/// library, or on this Mac until they clear.
+enum MarfaSetup: CaseIterable {
+    case off, feed, library, untilCleared
+
+    var tier: Tier? {
+        switch self {
+        case .feed: .feed
+        case .library: .library
+        case .off, .untilCleared: nil
+        }
+    }
+}
+
+extension PadMarfaSettings {
+    var setup: MarfaSetup {
+        get {
+            guard isOn else { return .off }
+            return switch drafts {
+            case .feed: .feed
+            case .library: .library
+            case .untilCleared: .untilCleared
+            }
+        }
+        set {
+            switch newValue {
+            case .off: saveTo = .thisMac
+            case .feed: drafts = .feed; saveTo = .marfa
+            case .library: drafts = .library; saveTo = .marfa
+            case .untilCleared: drafts = .untilCleared; saveTo = .marfa
+            }
+        }
+    }
+
+    func setProperties(json: String) throws {
+        setProperties(try JSONObject(json: json))
+    }
+}
+
 /// A workspace whose quick pad keeps its drafts in a fake working copy. Nothing reaches a server or the keychain.
 @MainActor
 struct MarfaFixture {
@@ -1620,6 +2667,9 @@ struct MarfaFixture {
             TypeField(name: "project", type: "string", declaredBy: "core.note"),
         ],
         titleField: "title", bodyField: "body")
+    /// A type with no body field, which a note is never saved as.
+    static let taskType = ItemType(
+        id: "core.task", fields: [TypeField(name: "title", type: "string", declaredBy: "core.task")], titleField: "title")
 
     let fake: FakeCopy
     let library: PadMarfaLibrary
@@ -1649,7 +2699,7 @@ struct MarfaFixture {
     ///
     /// With `reopens`, closing the copy leaves the fake open, so turning Marfa off and on again opens it again, and
     /// the store's unsent writes are read from its queue.
-    init(destination: PadMarfaDestination, type: String = PadMarfaSettings.defaultType, signedIn: Bool = true,
+    init(setup destination: MarfaSetup, type: String = PadMarfaSettings.defaultType, signedIn: Bool = true,
          failLookup: Bool = false, unsent: (pads: Int, writes: Int) = (0, 0), openFailures: [any Error] = [],
          setAside: Bool = true,
          hydrateFailures: [any Error] = [], drain: FixtureDrain = .logged, reopens: Bool = false,
@@ -1663,17 +2713,17 @@ struct MarfaFixture {
             fake = previous.fake
             previous.silence()
             settings = PadMarfaSettings(defaults: defaults)
-            settings.destination = destination
+            settings.setup = destination
         } else {
             suite = "pad-marfa-tests-\(UUID().uuidString)"
             defaults = try #require(UserDefaults(suiteName: suite))
             defaults.setLifecyclePreferences(saveAutomatically: false)
             root = FileManager.default.temporaryDirectory.appending(path: suite)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            fake = WorkingCopy.fake(itemTypes: [Self.noteType])
+            fake = WorkingCopy.fake(itemTypes: [Self.noteType, Self.taskType])
             settings = PadMarfaSettings(defaults: defaults)
             settings.server = "https://marfa.example.com"
-            settings.destination = destination
+            settings.setup = destination
             settings.setType(type)
         }
         self.fake = fake
@@ -1683,11 +2733,18 @@ struct MarfaFixture {
         store = ScriptedStore(log: log)
         store.unsent = unsent
         store.setAside = setAside
-        if reopens { store.queue = { try await fake.copy.queue.all() } }
+        let reads = reads
+        reads.fake = fake
+        if let previous { reads.withdrawn = previous.reads.withdrawn }
+        if reopens {
+            store.queue = {
+                let withdrawn = await reads.withdrawn
+                return try await fake.copy.queue.all().filter { !withdrawn.contains($0.id) }
+            }
+        }
         let failures = Mutex(openFailures)
         let hydrationFailures = Mutex(hydrateFailures)
         let blocked = Mutex(drain == .blocksFirst)
-        let reads = reads
         library = PadMarfaLibrary(settings: settings, signIns: signIns, store: root.appending(path: "copy.sqlite"),
                                   files: store.files,
                                   opener: { _, _ in
@@ -1722,6 +2779,8 @@ struct MarfaFixture {
                                       }
                                   },
                                   reader: { copy, id in try await reads.read(id, in: copy) },
+                                  rowReader: { copy, id in try await reads.row(id, in: copy) },
+                                  withdrawer: { copy, id in try await reads.withdraw(id, in: copy) },
                                   closer: { copy in if !reopens { await copy.close() } },
                                   queueReader: { copy in try await reads.readQueue(of: copy) },
                                   writer: { copy, write in try await reads.queue(write, in: copy) },
@@ -1776,7 +2835,7 @@ struct MarfaFixture {
     }
 
     /// The drafts PadPad opened with text Marfa didn't take.
-    var recovered: [PadDocument] { workspace.documents.filter { $0.url == nil } }
+    var recovered: [PadDocument] { workspace.documents.filter { $0.url == nil && $0.marfa == nil } }
 
     var creates: [QueuedWrite] { fake.writes.filter { $0.kind == .createItem } }
 
@@ -1788,7 +2847,7 @@ struct MarfaFixture {
     /// An item of PadPad's that the server took, as the copy a conflict makes would be.
     func serverItem(_ body: String) async throws -> String {
         let write = try await fake.copy.items.create(Draft(type: "core.note", properties: ["body": .string(body)],
-                                                           tags: ["pad"], tier: .feed))
+                                                           tier: .feed))
         try await drain()
         return try #require(write.itemId)
     }
@@ -1851,8 +2910,9 @@ struct MarfaFixture {
     }
 
     /// The writes the copy's queue still holds.
+    /// The writes the copy's queue holds, without those a withdraw took that the fake keeps.
     func queued() async throws -> [QueuedWrite] {
-        try await fake.copy.queue.all()
+        try await fake.copy.queue.all().filter { !reads.withdrawn.contains($0.id) }
     }
 
     func cleanUp() {

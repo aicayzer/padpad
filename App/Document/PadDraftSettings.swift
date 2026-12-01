@@ -18,8 +18,8 @@ enum PadReuse: Int, CaseIterable, Identifiable {
     }
 }
 
-/// The Files settings and the formats they share with Editor: where pads save, what happens to drafts, how long
-/// drafts last, and how new files are named.
+/// The Files settings and the formats they share with Editor: what happens to drafts on this Mac, how long drafts
+/// last, and how new files and notes are named. Where pads save is `PadMarfaSettings.saveTo`.
 /// The workspace shares one instance between the quick pad and every file window.
 @MainActor
 @Observable
@@ -35,15 +35,11 @@ final class PadDraftSettings {
     }
     private var defaultFormat: PadFormat
     private(set) var enabledFormats: [PadFormat]
-    /// Where saved pads go. Reset App returns it to This Mac.
-    var destination: PadSaveDestination {
-        didSet { defaults.set(destination.rawValue, forKey: Keys.destination) }
-    }
-    /// Saves the quick pad's draft into the folder when it closes.
+    /// Saves the quick pad's draft into the folder when it closes, while Save to is This Mac.
     var saveAutomatically: Bool {
         didSet { defaults.set(saveAutomatically, forKey: Keys.saveAutomatically) }
     }
-    /// The Drafts menu: `saveAutomatically` as a choice, so another destination can add its own.
+    /// The Drafts menu while Save to is This Mac: `saveAutomatically` as a choice.
     var keeping: PadDraftKeeping {
         get { saveAutomatically ? .folder : .untilCleared }
         set { saveAutomatically = newValue == .folder }
@@ -75,7 +71,6 @@ final class PadDraftSettings {
     private enum Keys {
         static let format = "pad.format"
         static let enabledFormats = "pad.enabledFormats"
-        static let destination = "pad.saveDestination"
         static let saveAutomatically = "pad.saveAutomatically"
         static let reusePeriod = "pad.reusePeriod"
         static let nameParts = "pad.nameParts"
@@ -101,7 +96,6 @@ final class PadDraftSettings {
             if initialFormat != storedDefault { defaults.set(initialFormat.rawValue, forKey: Keys.format) }
         }
         // `bool(forKey:)` also reads launch-argument overrides, which arrive as strings.
-        destination = defaults.string(forKey: Keys.destination).flatMap(PadSaveDestination.init(rawValue:)) ?? .thisMac
         saveAutomatically = defaults.bool(forKey: Keys.saveAutomatically)
         reusePeriod = (defaults.object(forKey: Keys.reusePeriod) as? Int).flatMap(PadReuse.init(rawValue:)) ?? Self.defaultReusePeriod
         explainedClearing = defaults.bool(forKey: Keys.explainedClearing)
@@ -138,6 +132,25 @@ final class PadDraftSettings {
                                     number: startingNumber(on: now)))?.url.lastPathComponent
     }
 
+    /// The next name the pattern gives, without an extension, as the title of a note in Marfa. Marfa has no folder
+    /// to look in, so the number goes up by one for each note.
+    func nextNoteTitle(now: Date) -> String {
+        stem(at: now, number: startingNumber(on: now)) ?? ""
+    }
+
+    /// Uses the number of the title `nextNoteTitle(now:)` gave, so the next note or file gets the one after it.
+    func takeNoteTitle(now: Date) -> String {
+        let number = startingNumber(on: now)
+        guard let title = stem(at: now, number: number) else { return "" }
+        if nameParts.contains(.token(.number)) { advanceGeneratedNumber(after: number, on: now) }
+        return title
+    }
+
+    private func stem(at now: Date, number: Int) -> String? {
+        (try? PadFilename.name(parts: nameParts, format: .txt, now: now, number: number))
+            .map { String($0.dropLast(".txt".count)) }
+    }
+
     /// Says when a closed draft clears, for Settings and the draft title.
     var clearingDescription: String {
         reusePeriod == .alwaysNew ? "each time you open PadPad" : "\(reusePeriod.title) after you close PadPad"
@@ -165,7 +178,6 @@ final class PadDraftSettings {
         enabledFormats = PadFormat.allCases
         defaults.set(enabledFormats.map(\.rawValue), forKey: Keys.enabledFormats)
         format = .md
-        destination = .thisMac
         saveAutomatically = false
         reusePeriod = Self.defaultReusePeriod
         explainedClearing = false

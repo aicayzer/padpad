@@ -24,6 +24,11 @@ struct AppCommands: Commands {
             Button("Open File…") { Task { await document.openPicker() } }
                 .keyboardShortcut(document.editingShortcuts.shortcut(for: .open)?.toSwiftUI)
                 .disabled(document.isBusy || workspace.isTransitioning)
+            if workspace.marfa.settings.isOn {
+                Button("All Notes…") { workspace.showAllNotes() }
+                    .keyboardShortcut(document.editingShortcuts.shortcut(for: .allNotes)?.toSwiftUI)
+                    .disabled(workspace.isTransitioning)
+            }
         }
         CommandGroup(replacing: .saveItem) {
             Button("Save") { document.save() }

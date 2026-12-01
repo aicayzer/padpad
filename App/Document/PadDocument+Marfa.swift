@@ -46,12 +46,14 @@ extension PadMarfaText {
     }
 }
 
-/// The item a quick-pad draft is kept in, and the writes the pad queued for it. What is safe is read from those
-/// writes in the copy's queue and Marfa's answers, never from here.
+/// The item a quick-pad draft or a note window is kept in, and the writes the pad queued for it. What is safe is read
+/// from those writes in the copy's queue and Marfa's answers, never from here.
 @MainActor
 final class PadMarfaLink {
     /// Nil until the first text is queued.
-    var itemID: String?
+    var itemID: String? {
+        didSet { if itemID != oldValue { onRelink?() } }
+    }
     /// The item's version the pad's text was typed on. Edits on any other version are sent as read on this one,
     /// so the server merges them.
     var typedOn: Int64 = 0
@@ -66,9 +68,17 @@ final class PadMarfaLink {
     var refusal = PadMarfaProblem.refused.message
     /// A conflict moved PadPad's text to a copy the server made, which this copy hasn't read yet.
     var awaitingCopy = false
+    /// A conflict moved the pad's text to a new item while the pad wasn't kept in Marfa, so it says Marfa kept both
+    /// when it next sends.
+    var tellsKeptBoth = false
     /// Items the pad left for a copy a conflict made. Writes queued for them are still answered, and a later
     /// conflict on one moves the pad to the newer copy.
-    var earlier: Set<String> = []
+    var earlier: Set<String> = [] {
+        didSet { if earlier != oldValue { onRelink?() } }
+    }
+    /// Called whenever the item or the items the pad left change, so the workspace knows which notes the pad is
+    /// linked to.
+    var onRelink: (@MainActor () -> Void)?
     /// The writes whose answers the pad acted on. An answer can be heard from the copy's changes, a drain's report
     /// and the queue, and is acted on once.
     var handled: Set<String> = []
@@ -82,12 +92,17 @@ final class PadMarfaLink {
     /// Marfa turned off while the pad was kept in this item. When Marfa turns on again the pad goes on in it, on the
     /// version it typed on, or starts a new item if the item is gone.
     var rejoining = false
-    /// The type the item was created with. Changing the setting affects new pads only.
-    let type: String
+    /// Where the item is created, with its type, tags and properties. Changing the settings affects new notes only.
+    let target: PadMarfaTarget
+    /// The item's title: the name pattern's, given when the link was made, or the item's own, whole, for a note opened
+    /// from History or All Notes. Renaming the pad overrides it with `pendingName`.
+    var title: String
+    var type: String { target.type }
 
-    init(type: String, tier: Tier) {
-        self.type = type
-        self.tier = tier
+    init(target: PadMarfaTarget, title: String) {
+        self.target = target
+        self.title = title
+        tier = target.tier
     }
 
     /// The item is gone, so the pad's next send creates a new one with all of its text.
@@ -103,36 +118,70 @@ final class PadMarfaLink {
 // Keeping quick-pad drafts in Marfa. Every write lands in the working copy's queue at once, so typing, closing,
 // clearing and quitting never wait on the network.
 extension PadDocument {
-    /// Whether this draft is kept in Marfa: a quick-pad draft with no file, in Markdown or plain text, with a
-    /// destination chosen and a sign-in kept. RTF stays on this Mac. After Marfa turns Off it is kept until it has
-    /// queued its text.
+    /// Whether this pad is kept in Marfa as it is typed: a quick-pad draft with no file, in Markdown or plain text,
+    /// while Save to is Marfa and a sign-in is kept, once it has an item or Drafts keeps drafts in Marfa; or a note
+    /// opened from All Notes. RTF stays on this Mac until Save converts it. After Save to turns to This Mac it is kept
+    /// until it has queued its text.
     var keepsInMarfa: Bool {
         (choosesMarfa || (isLeavingMarfa && canKeepInMarfa)) && marfa?.isSignedIn == true
     }
 
-    /// Whether the person chose to keep this draft in Marfa, signed in or not, so Marfa's problems concern it.
+    /// Whether the person chose to keep this pad in Marfa, signed in or not, so Marfa's problems concern it.
     var choosesMarfa: Bool {
-        canKeepInMarfa && marfa?.settings.destination != .off
+        guard canKeepInMarfa, let settings = marfa?.settings, settings.isOn else { return false }
+        return marfaLink != nil || marfaNoteID != nil || settings.draftTier != nil
     }
 
-    /// Whether this draft can be kept in Marfa at all: a quick-pad draft with no file, not in RTF.
+    /// Whether this pad can be kept in Marfa at all: the quick pad's draft or a note window, with no file, not in RTF.
     private var canKeepInMarfa: Bool {
-        marfa != nil && isQuickPad && url == nil && currentFormat != .rtf
+        marfa != nil && url == nil && currentFormat != .rtf && (isQuickPad || marfaNoteID != nil)
     }
 
-    /// The item's title: the pad's name if renamed, otherwise its first line without Markdown heading marks.
+    /// Whether Save sends the quick pad's draft to Marfa: Save to is Marfa and the draft is no file. A draft that stays
+    /// on this Mac as it is typed goes to Marfa only when the person saves it.
+    var savesToMarfa: Bool {
+        isQuickPad && url == nil && recoveredDraft == nil && marfa?.settings.isOn == true
+    }
+
+    /// The item's title: the pad's name if the person renamed it, otherwise the link's title. A title is never cut:
+    /// Marfa gets it whole, and only what is shown is shortened.
     var marfaTitle: String {
-        if let pendingName, !pendingName.isEmpty { return String(pendingName.prefix(Self.marfaTitleLimit)) }
-        let line = text.split(whereSeparator: \.isNewline).lazy
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { !$0.isEmpty } ?? ""
-        let title = currentFormat == .md
-            ? line.replacing(/^#{1,6}[ \t]+/, with: "").trimmingCharacters(in: .whitespaces)
-            : line
-        return String(title.prefix(Self.marfaTitleLimit))
+        if let name = pendingName, !name.isEmpty, name != marfaLink?.title { return name }
+        return marfaLink?.title ?? ""
     }
 
-    private static var marfaTitleLimit: Int { 120 }
+    private nonisolated static let shownTitleLimit = 120
+
+    /// A title as a window, History or All Notes shows it: whole up to 120 characters, otherwise cut short with an
+    /// ellipsis. Only for showing; Marfa always gets the whole title.
+    nonisolated static func shownTitle(_ title: String) -> String {
+        title.count > shownTitleLimit ? String(title.prefix(shownTitleLimit - 1)) + "…" : title
+    }
+
+    /// The notes this pad is linked to: the item it is kept in, the items it left for a copy a conflict made, and the
+    /// note a window shows. Whether the pad is kept in Marfa right now plays no part, so a pad in rich text or waiting
+    /// for Marfa to turn on again keeps its note.
+    var linkedMarfaNotes: Set<String> {
+        var notes = marfaLink?.earlier ?? []
+        if let id = marfaLink?.itemID { notes.insert(id) }
+        if let marfaNoteID { notes.insert(marfaNoteID) }
+        return notes
+    }
+
+    /// Tells the workspace which notes the pad is linked to now. A pad that closed links to none again.
+    func marfaNotesChanged() {
+        guard let workspace, workspace.marfaDocuments.contains(where: { $0 === self }) else { return }
+        workspace.noteLinks.update(self)
+    }
+
+    /// Starts keeping the pad in a new item at `target`, titled `title`, or by the pad's name or the name pattern's
+    /// next title, whole.
+    private func startMarfaLink(at target: PadMarfaTarget, title: String? = nil) -> PadMarfaLink {
+        let title = title ?? pendingName ?? drafts.takeNoteTitle(now: currentDate())
+        let link = PadMarfaLink(target: target, title: title)
+        marfaLink = link
+        return link
+    }
 
     /// Sends the text after a pause in typing. Called for every change to `text` and the name. Nothing PadPad does
     /// while it quits sends, since the pad may show text the person just discarded.
@@ -141,22 +190,23 @@ extension PadDocument {
         marfaPause.restart { [weak self] in self?.queueMarfaSend() }
     }
 
-    /// Queues the text now, after any send before it. `tier` moves the item there. Nil when there is nothing to
-    /// send: the pad isn't kept in Marfa, or it has no item and no text.
+    /// Queues the text now, after any send before it. With `target`, a pad with no item creates one there, and a pad
+    /// kept in an item moves it to the target's place; the type, tags and properties apply only to a new item. Without
+    /// it, a new item goes where Drafts says. Nil when there is nothing to send: the pad isn't kept in Marfa, or it has
+    /// no item and no text.
     @discardableResult
-    func queueMarfaSend(tier: Tier? = nil) -> Task<Bool, Never>? {
+    func queueMarfaSend(to target: PadMarfaTarget? = nil) -> Task<Bool, Never>? {
         marfaPause.cancel()
-        guard keepsInMarfa, let marfa else { return nil }
-        let snapshot = PadMarfaText(title: marfaTitle, body: text)
-        let link: PadMarfaLink
-        if let marfaLink {
-            link = marfaLink
-        } else {
-            guard !snapshot.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let destination = marfa.settings.destination.tier else { return nil }
-            link = PadMarfaLink(type: marfa.settings.type, tier: tier ?? destination)
-            marfaLink = link
+        guard let marfa else { return nil }
+        if marfaLink == nil {
+            guard canKeepInMarfa, marfa.settings.isOn, marfa.isSignedIn, !isLeavingMarfa,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let start = target ?? marfa.settings.draftTarget else { return nil }
+            _ = startMarfaLink(at: start)
         }
+        guard keepsInMarfa, let link = marfaLink else { return nil }
+        let snapshot = PadMarfaText(title: marfaTitle, body: text)
+        let tier = target?.tier
         marfaSendsInFlight += 1
         return enqueueMarfa { document in
             defer { document.marfaSendsInFlight -= 1 }
@@ -179,7 +229,7 @@ extension PadDocument {
         return safe == PadMarfaText(title: marfaTitle, body: text)
     }
 
-    /// The settle guard's part for the quick pad: of the writes about to be let go, those that hold the only copy of
+    /// The settle guard's part for this pad: of the writes about to be let go, those that hold the only copy of
     /// its text. While the pad's text stays safe without them, none; otherwise every one of them that carries the pad's
     /// text or title as they are now, whatever Marfa answered and whichever item it was for, so the last write carrying
     /// them stays until another write carrying them is queued or taken. Moving to a copy a conflict made changes
@@ -233,7 +283,10 @@ extension PadDocument {
         switch change.origin {
         case .server where change.itemId == id:
             reconcileWithMarfa()
-        case .refreshed(.hydrated), .refreshed(.caughtUp), .refreshed(.unfinished):
+        // The row may have changed, also when a write left the queue and the row stopped showing its text. A pad with
+        // nothing unsent takes the row as the copy holds it.
+        case .refreshed(.hydrated), .refreshed(.caughtUp), .refreshed(.unfinished), .refreshed(.withdrawn),
+             .refreshed(.forgotten):
             reconcileWithMarfa()
         default:
             break
@@ -241,23 +294,33 @@ extension PadDocument {
     }
 
     /// Acts on answers the library heard, then reads the item again, since the pad may now follow a copy a conflict
-    /// made, or may have nothing left unanswered. Returns the writes the copy can forget.
+    /// made, or may have nothing left unanswered. Returns the writes this pad lets the copy forget; the workspace
+    /// forgets only what every pad lets go.
+    @discardableResult
     func marfaAnswered(_ answers: [PadMarfaAnswer]) -> [String] {
-        let settled = settleMarfaAnswers(answers)
-        if settled.acted { reconcileWithMarfa() }
-        return settled.forget
+        if settleMarfaAnswers(answers) { reconcileWithMarfa() }
+        return answers.filter(marfaLetsForget).map(\.id)
+    }
+
+    /// Whether this pad lets the copy forget the write `answer` answers: Marfa took it or it failed alone, and the pad
+    /// acted on it if it was about the pad's item or an item the pad left. Never a failure, which the library shows
+    /// again first. While the pad's first text is being created, no answer about another item either, since it may be
+    /// for the item the pad doesn't know yet.
+    func marfaLetsForget(_ answer: PadMarfaAnswer) -> Bool {
+        guard marfa?.failure(of: answer.verdict) == nil, answer.isSettled else { return false }
+        guard let link = marfaLink else { return true }
+        if let item = answer.itemID, item == link.itemID || link.earlier.contains(item) {
+            return link.handled.contains(answer.id)
+        }
+        return link.itemID != nil || marfaSendsInFlight == 0
     }
 
     /// The one place the pad acts on the server's answers, wherever they were heard. Each answer is acted on once: a
     /// conflict that kept the pad's text in a copy moves the pad there. A write Marfa didn't take is acted on at once,
-    /// before the pad reads its item again, and the library shows its text again or keeps it for the pad.
-    ///
-    /// Returns whether it acted on any answer to the pad's writes, and the writes the copy can forget: every settled
-    /// answer Marfa took, except while the pad's first text is being created, when an answer may be for an item the
-    /// pad doesn't know yet.
-    private func settleMarfaAnswers(_ answers: [PadMarfaAnswer]) -> (acted: Bool, forget: [String]) {
+    /// before the pad reads its item again, and the library shows its text again or keeps it for the pad. Returns
+    /// whether it acted on any answer to the pad's writes.
+    private func settleMarfaAnswers(_ answers: [PadMarfaAnswer]) -> Bool {
         var acted = false
-        var forget: [String] = []
         for answer in answers {
             if let link = marfaLink, link.writes.contains(answer.id) {
                 if case .blocked(.credentialRefused, _)? = answer.verdict {
@@ -273,21 +336,13 @@ extension PadDocument {
                 if takeMarfaFailure(recovery) == false { acted = true }
                 continue
             }
-            guard answer.isSettled else { continue }
-            guard let link = marfaLink else {
-                forget.append(answer.id)
-                continue
+            guard answer.isSettled, let link = marfaLink, let id = link.itemID else { continue }
+            if let item = answer.itemID, item == id || link.earlier.contains(item), link.handled.insert(answer.id).inserted {
+                act(on: answer, about: item, for: link, on: id)
+                acted = true
             }
-            guard let id = link.itemID else { continue }
-            if let item = answer.itemID, item == id || link.earlier.contains(item) {
-                if link.handled.insert(answer.id).inserted {
-                    act(on: answer, about: item, for: link, on: id)
-                    acted = true
-                }
-            }
-            forget.append(answer.id)
         }
-        return (acted, forget)
+        return acted
     }
 
     private func act(on answer: PadMarfaAnswer, about item: String, for link: PadMarfaLink, on id: String) {
@@ -297,6 +352,21 @@ extension PadDocument {
             link.earlier.insert(id)
             link.earlier.insert(item)
             link.earlier.remove(copyID)
+            if workspace?.noteLinks.mayLink(self, to: copyID) == false {
+                // Another pad shows the copy, so this pad's text goes to a new item instead of over that pad's.
+                link.itemID = nil
+                link.typedOn = 0
+                link.awaitingCopy = false
+                guard keepsInMarfa else {
+                    // The pad says so when it next sends, once it is kept in Marfa again.
+                    link.tellsKeptBoth = true
+                    return
+                }
+                error = Self.keptBoth
+                savedText = ""
+                scheduleMarfaSend()
+                return
+            }
             link.itemID = copyID
             link.typedOn = 0
             link.awaitingCopy = true
@@ -347,19 +417,22 @@ extension PadDocument {
     private func settleQueue(of link: PadMarfaLink, in copy: WorkingCopy, through marfa: PadMarfaLibrary) async -> Bool {
         guard let writes = try? await marfa.queuedWrites(in: copy) else { return true }
         let answers = writes.map(PadMarfaAnswer.init)
-        marfa.forget(settleMarfaAnswers(answers).forget, in: copy)
+        _ = settleMarfaAnswers(answers)
+        await marfa.forgetNow(workspace?.marfaForgets(answers) ?? answers.filter(marfaLetsForget).map(\.id), in: copy)
         guard link === marfaLink, let id = link.itemID else { return true }
         let items = link.earlier.union([id])
         let stuck = marfa.stuck(writes)
         return answers.contains { !$0.isSettled && !stuck.contains($0.id) && $0.itemID.map(items.contains) == true }
     }
 
-    /// The draft became a file: it keeps its text there and sends nothing more to Marfa.
+    /// The draft or note window became a file: it keeps its text there, sends nothing more to Marfa and lets go of its
+    /// note.
     func stopKeepingInMarfa() {
         marfaPause.cancel()
         let link = marfaLink
         // The pad lets go of its writes first, so the settle guard no longer keeps them for it.
         marfaLink = nil
+        marfaNoteID = nil
         if let link { marfa?.settle(link.writes, because: .savedAsFile) }
     }
 
@@ -384,7 +457,7 @@ extension PadDocument {
         error = marfaWideMessage
     }
 
-    /// Pads stopped being kept in Marfa, by a sign-out or the destination turning Off: a pad that was kept there stays
+    /// Pads stopped being kept in Marfa, by a sign-out or Save to turning to This Mac: a pad that was kept there stays
     /// as a local draft, unsaved, so it can be saved as a file and clears only as a draft does. Writes still on their
     /// way are shown again if Marfa doesn't take them.
     ///
@@ -401,6 +474,8 @@ extension PadDocument {
                 savedText = ""
                 marfaLink = nil
             }
+            // A note window's text stays in the window, unsaved, so closing it asks.
+            marfaNoteID = nil
             return nil
         }
         let stopped = marfaLink.map { $0.refused || $0.deletedElsewhere } ?? false
@@ -438,7 +513,7 @@ extension PadDocument {
         link.failed.subtract(writes)
         guard link.failed.isEmpty else { return }
         link.refused = false
-        if error == PadMarfaProblem.refused.message || error == PadMarfaProblem.needsUpdate.message { error = nil }
+        if error?.text == PadMarfaProblem.refused.message.text || error == PadMarfaProblem.needsUpdate.message { error = nil }
         if keepsInMarfa {
             scheduleMarfaSend()
         } else if !link.rejoining {
@@ -466,8 +541,8 @@ extension PadDocument {
         recoveredDraftOnDisk = false
         workspace?.recoveredDrafts.remove(draft.id)
         workspace?.marfa.settle(Set(draft.writes), because: reason)
-        // The quick pad kept its own writes only while no draft on disk held their text.
-        workspace?.quickPad.marfaTextShownElsewhere(Set(draft.writes))
+        // Each pad kept its own writes only while no draft on disk held their text.
+        workspace?.marfaTextShownElsewhere(Set(draft.writes))
     }
 
     /// A draft opened with text Marfa didn't take stays on disk through a quit, with the text it shows now, and opens
@@ -525,12 +600,34 @@ extension PadDocument {
         return try? PadFilename.validatedStem(title)
     }
 
-    /// Saves to Marfa: Feed moves the item to the library, Library sends now. Both confirm.
-    func saveToMarfa() async {
-        guard !isBusy, keepsInMarfa else { return }
+    /// Saves to Marfa and confirms. The quick pad's draft goes where `target` says, which defaults to the Saved
+    /// setting with the type, tags and properties of every new note: a new item is created there, and an item already
+    /// kept elsewhere moves there. A note window stays where it is.
+    func saveToMarfa(target: PadMarfaTarget? = nil) async {
+        guard !isBusy else { return }
         operation = .transition
         defer { operation = nil }
         guard await captureLatestEditor() else { return }
+        _ = await sendSave(target: target)
+    }
+
+    /// The save itself, for a caller that already holds the document. True once the pad's text is safe in Marfa.
+    func sendSave(target: PadMarfaTarget? = nil) async -> Bool {
+        guard let marfa else { return false }
+        let target = isQuickPad ? target ?? marfa.settings.savedTarget : nil
+        if !keepsInMarfa {
+            // A quick pad in rich text keeps its item, so Save converts it and goes on there.
+            guard savesToMarfa else { return false }
+            guard marfa.isSignedIn else {
+                notice = nil
+                error = PadMarfaProblem.signedOut.message
+                return false
+            }
+            // Marfa keeps Markdown, so a rich text draft converts first, as changing its format does.
+            if currentFormat == .rtf {
+                guard await convertForMarfa() else { return false }
+            }
+        }
         // Saving a pad deleted elsewhere keeps it as a new item. Saving a pad Marfa didn't take sends all of it again.
         // The writes it replaces leave the queue only once the write that carries all of the text is queued, so a
         // failed save leaves the text in the queue as well as in the window.
@@ -540,23 +637,62 @@ extension PadDocument {
             replaced = link.writes
             marfaLink = nil
             savedText = ""
+            if marfaNoteID != nil {
+                // A note window's item is gone, so its text starts a new one where Saved says, keeping its title.
+                _ = startMarfaLink(at: marfa.settings.savedTarget, title: link.title)
+            } else if let target {
+                _ = startMarfaLink(at: target, title: link.title)
+            }
         }
         if let link = marfaLink, link.refused {
             link.refused = false
             refusedLink = link
         }
-        guard let sending = queueMarfaSend(tier: .library), await sending.value else {
+        guard let sending = queueMarfaSend(to: target), await sending.value else {
             if let refusedLink, refusedLink === marfaLink { refusedLink.refused = true }
-            return
+            return false
         }
+        if let id = marfaLink?.itemID, marfaNoteID != nil { marfaNoteID = id }
         // The send let go of the writes Marfa didn't take, as far as the settle guard allows.
-        if !replaced.isEmpty { marfa?.settle(replaced, because: .sentAgain) }
-        await marfa?.recoveriesFinished()
+        if !replaced.isEmpty { marfa.settle(replaced, because: .sentAgain) }
+        await marfa.recoveriesFinished()
         // Marfa may have refused a write while the save waited, which the pad now says instead, and the pad says it saved
         // only once its text is safe.
-        guard marfaLink?.refused != true, marfaHoldsText() else { return }
+        guard marfaLink?.refused != true, marfaHoldsText() else { return false }
         error = nil
         notice = "Saved to Marfa"
+        return true
+    }
+
+    /// Converts a rich text draft to Markdown before it goes to Marfa, asking first when the conversion loses
+    /// anything. False when the person canceled or it couldn't convert.
+    private func convertForMarfa() async -> Bool {
+        let id = documentID
+        guard let conversion = await confirmedConversion(of: text, to: .md, savingCopy: false), documentID == id
+        else { return false }
+        replaceDraft(format: .md, text: conversion.text)
+        reloadEditor()
+        updateTitle()
+        return true
+    }
+
+    /// Before New Draft or quitting: a draft that stays on this Mac while Save to is Marfa asks as any unsaved draft
+    /// does, and Save sends it to Marfa where Saved says. True when the pad may go on; false when the person canceled
+    /// or the save didn't keep the text. Nil when there is no such draft, so the usual decision applies.
+    func decideMarfaDraft() async -> Bool? {
+        guard savesToMarfa, marfa?.isSignedIn == true, !keepsInMarfa, marfaLink == nil, isDirty,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        switch resolveUnsavedChanges?() ?? confirmUnsavedChanges() {
+        case .cancel:
+            return false
+        case .save:
+            return await sendSave()
+        case .discard:
+            text = savedText
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { startOverWithoutItem() }
+            reloadEditor()
+            return true
+        }
     }
 
     /// A write Marfa didn't take left the server without the pad's text, so the pad is unsaved again and the next save
@@ -584,19 +720,20 @@ extension PadDocument {
         let fields = await marfa.fields(for: link.type)
         // While the copy opened, the pad may have become a file, cleared or signed out.
         guard link === marfaLink, keepsInMarfa, await rejoin(link, in: copy, through: marfa) else { return false }
+        if link.tellsKeptBoth {
+            link.tellsKeptBoth = false
+            notice = nil
+            error = Self.keptBoth
+        }
         link.fields = fields
         do {
             if let id = link.itemID {
                 guard try await update(id, to: snapshot, on: link, tier: tier, fields: fields, in: copy, through: marfa)
                 else { return false }
             } else {
-                var properties = marfa.settings.properties
-                properties[fields.body] = .string(snapshot.body)
-                if !snapshot.title.isEmpty { properties[fields.title] = .string(snapshot.title) }
                 let itemTier = tier ?? link.tier
-                let write = try await marfa.queue(.create(Draft(type: link.type, properties: properties,
-                                                                tags: marfa.settings.createTags, tier: itemTier)),
-                                                  in: copy)
+                let draft = Self.marfaDraft(snapshot, at: link.target, tier: itemTier, fields: fields)
+                let write = try await marfa.queue(.create(draft), in: copy)
                 link.writes.insert(write.id)
                 link.itemID = write.itemId
                 link.typedOn = 0
@@ -618,6 +755,16 @@ extension PadDocument {
             if link === marfaLink, keepsInMarfa { reportMarfa(error, hydrated: marfa.hasHydrated) }
             return false
         }
+    }
+
+    /// The item a pad's first text creates: the target's properties, then the title and the Markdown text, which win
+    /// over a property of the same name, with the target's tags, in `tier`.
+    static func marfaDraft(_ snapshot: PadMarfaText, at target: PadMarfaTarget, tier: Tier,
+                           fields: (title: String, body: String)) -> Draft {
+        var properties = target.properties
+        properties[fields.body] = .string(snapshot.body)
+        if !snapshot.title.isEmpty { properties[fields.title] = .string(snapshot.title) }
+        return Draft(type: target.type, properties: properties, tags: target.tags, tier: tier)
     }
 
     /// After Marfa was off, goes on in the pad's item, or starts a new one if the item is gone. False when the pad
@@ -763,10 +910,11 @@ extension PadDocument {
         let title = row.title ?? ""
         text = body
         savedText = body
-        // A title that isn't the text's first line is the pad's name.
+        // The other device's title replaces the pad's.
         pendingName = nil
-        if !title.isEmpty, title != marfaTitle, let name = try? PadFilename.validatedStem(title) { pendingName = name }
+        link.title = title
         marfa.hold(PadMarfaText(title: marfaTitle, body: body), on: id)
+        updateTitle()
         link.typedOn = row.version
         marfaPause.cancel()
         reloadEditor()
@@ -793,6 +941,30 @@ extension PadDocument {
         guard let problem = PadMarfaProblem(error) else { return }
         notice = nil
         self.error = problem.message
+    }
+
+    /// Shows a note from History or All Notes in this window, kept in its item, which the window saves back to through
+    /// the same rules as the quick pad. Opening sends nothing: the window shows the note as the copy holds it, holds
+    /// the writes `opening` names as its own, and counts the rest of the row as Marfa's.
+    func showMarfaNote(_ opening: PadMarfaOpening) {
+        let row = opening.row
+        let target = PadMarfaTarget(tier: row.tier ?? .library, type: row.type, tags: row.tags, properties: [:])
+        let link = PadMarfaLink(target: target, title: row.title ?? "")
+        link.itemID = row.id
+        link.typedOn = row.version
+        link.fields = opening.fields
+        link.writes = Set(opening.writes.map(\.id))
+        link.waitingForSignIn = Set(opening.writes.filter { write in
+            if case .blocked(.credentialRefused, _)? = write.verdict { return true }
+            return false
+        }.map(\.id))
+        marfaNoteID = row.id
+        marfaLink = link
+        let body = row.body ?? ""
+        replaceDraft(format: .md, text: body)
+        marfaPause.cancel()
+        marfa?.hold(opening.rowFields, on: row.id)
+        savedText = body
     }
 
     static let deletedElsewhere = PadMessage(text: "This pad was deleted in Marfa.", hint: "To keep it, save it again.")

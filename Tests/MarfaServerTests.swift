@@ -24,8 +24,8 @@ struct MarfaServerTests {
         defaults.setLifecyclePreferences(saveAutomatically: false)
         let settings = PadMarfaSettings(defaults: defaults)
         settings.server = address.absoluteString
-        settings.destination = .feed
-        settings.setTag("pad-test-\(run)")
+        settings.setup = .feed
+        settings.setTags(["pad-test-\(run)"])
         let signIns = ScriptedSignIns(server: good)
         let library = PadMarfaLibrary(settings: settings, signIns: signIns, store: root.appending(path: "copy.sqlite"),
                                       drainer: { _ in nil })
@@ -53,7 +53,9 @@ struct MarfaServerTests {
         _ = try await copy.queue.drain()
         var item = try #require(try await MarfaServer.read(id, from: good, in: root))
         #expect(item.tier == .feed)
-        #expect(item.title == "PadPad server test \(run)")
+        // The name pattern titles the note, and the text is the body.
+        #expect(item.title == pad.marfaLink?.title)
+        #expect(item.title?.isEmpty == false)
         #expect(item.tags.contains("pad-test-\(run)"))
 
         // 2. A pause in typing updates it.
@@ -69,11 +71,12 @@ struct MarfaServerTests {
         item = try #require(try await MarfaServer.read(id, from: good, in: root))
         #expect(item.tier == .library)
         #expect(item.body == "PadPad server test \(run)\n\nfirst, second")
-        #expect(try await library.pads().map(\.id) == [id])
+        // All Notes lists every note of the type, the pad's among them, whatever its tags.
+        #expect(try await library.notes().map(\.id).contains(id))
 
         // 5. With the server out of reach, writes wait in the queue, and nothing is said about it.
         signIns.use(unreachable)
-        _ = try await library.startCodeSignIn().finish()
+        _ = try await library.startCodeSignIn(to: address).finish()
         copy = try #require(await library.workingCopy())
         await send("PadPad server test \(run)\n\nfirst, second, offline")
         #expect(!pad.isDirty)
@@ -90,8 +93,10 @@ struct MarfaServerTests {
 
         // The server answers again, and the queue drains.
         signIns.use(good)
-        _ = try await library.startCodeSignIn().finish()
+        _ = try await library.startCodeSignIn(to: address).finish()
         copy = try #require(await library.workingCopy())
+        // A code sign-in opens the copy again, and the copy takes a delete only once it is whole.
+        try await waitUntil("the copy to hydrate again", timeout: .seconds(30)) { library.hasHydrated }
         _ = try await copy.queue.drain()
         #expect(try await copy.queue.all().filter { $0.itemId == id && $0.verdict == nil }.isEmpty)
         item = try #require(try await MarfaServer.read(id, from: good, in: root))

@@ -90,6 +90,16 @@ extension PadDocument {
             }
             return
         }
+        // While Save to is Marfa, a draft kept on this Mac asks first, and Save sends it to Marfa.
+        if savesToMarfa, marfa?.isSignedIn == true, marfaLink == nil, isDirty {
+            operation = .transition
+            Task {
+                let goesOn = await decideMarfaDraft()
+                operation = nil
+                if goesOn != false { startNewDraft() }
+            }
+            return
+        }
         startNewDraft()
     }
 

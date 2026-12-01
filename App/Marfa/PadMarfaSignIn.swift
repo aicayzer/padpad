@@ -2,6 +2,7 @@ import AppKit
 import AuthenticationServices
 import Foundation
 import Marfa
+import MarfaAPI
 
 /// The sign-in PadPad keeps for a Marfa server, and the steps that make and end one. `SystemPadSignIns`, over the
 /// package's `Authorization`, is the one that ships; tests give it an in-memory keychain, or script a sign-in that
@@ -23,12 +24,23 @@ protocol PadSignIns: Sendable {
 
     /// Forgets the sign-in on this Mac and ends it at the server.
     func signOut(of address: URL) async throws -> SignOutOutcome
+
+    /// The name the owner gave themselves, where the sign-in kept for `address` lets PadPad read it. Nil otherwise, or
+    /// when Marfa can't be reached.
+    func name(at address: URL) async -> String?
+
+    /// Whether `address` answers as a Marfa that is set up, for the tick beside it while it is typed.
+    func answers(at address: URL) async -> Bool
 }
 
 extension PadSignIns {
-    /// What PadPad asks the owner to approve: writing the pads' type, which includes reading it. Every credential reads
-    /// the list of types, and the package adds `offline_access`.
-    static func scopes(for type: String) -> [String] { ["\(type):write"] }
+    /// What PadPad asks the owner to approve: writing the notes' type, which includes reading it, and reading the
+    /// owner's name for the account row. Every credential reads the list of types, and the package adds
+    /// `offline_access`.
+    static func scopes(for type: String) -> [String] { ["\(type):write", nameScope] }
+
+    /// Reading the owner's name, which Settings shows beside the address.
+    static var nameScope: String { "profile.name:read" }
 
     /// Whether a sign-in holding `scopes` cannot write `type`, so choosing that type needs a new sign-in.
     static func lacks(_ type: String, in scopes: [String]) -> Bool {
@@ -97,6 +109,10 @@ enum PadSignInOutcome: Error, Hashable, Sendable {
     case noWindow
     /// Anything else that stopped the sign-in.
     case failed
+    /// The sign-in finished but doesn't let PadPad write the notes' type, so it isn't used.
+    case typeNotGranted
+    /// The owner's approval left out these scopes, which PadPad needs, so the sign-in isn't used.
+    case scopesLeftOut([String])
 
     init(_ error: any Error) {
         if let outcome = error as? PadSignInOutcome {
@@ -131,6 +147,27 @@ enum PadSignInOutcome: Error, Hashable, Sendable {
             self = .unreachable
         } else {
             self = .failed
+        }
+    }
+
+    /// What the Sign In sheet says. Nil when the person stopped the sign-in themselves.
+    var message: String? {
+        switch self {
+        case .canceled: nil
+        case .denied: "Marfa didn’t allow PadPad to sign in."
+        case .expired: "The sign-in code expired. Try again."
+        case .refused: "Marfa refused the sign-in. Try again."
+        case .unreachable: "PadPad can’t reach this address."
+        case .couldNotFinish, .failed: "The sign-in didn’t finish. Try again."
+        case .notMarfa: "That address isn’t a Marfa server."
+        case .notVerified: "PadPad couldn’t verify the sign-in, so it wasn’t used. Try again."
+        case .inUse: "Another app was using the sign-in. Try again."
+        case .keychain: "PadPad couldn’t keep the sign-in in your keychain."
+        case .noWindow: "PadPad couldn’t show the sign-in page. Try again."
+        case .typeNotGranted: "Marfa allowed PadPad less than it needs to keep your notes. Sign in again and allow everything PadPad asks for."
+        case .scopesLeftOut(let scopes):
+            // The words the pads show for the same approval.
+            PadMarfaProblem.scopesLeftOut(scopes).message.sentences
         }
     }
 
@@ -201,5 +238,18 @@ struct SystemPadSignIns: PadSignIns {
 
     func signOut(of address: URL) async throws -> SignOutOutcome {
         try await authorization(for: address).signOut()
+    }
+
+    func name(at address: URL) async -> String? {
+        guard let signedIn = try? server(at: address),
+              let name = try? await MarfaAPI.Client(signedIn, timeout: .seconds(10)).getProfile().ok.body.json.name
+        else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func answers(at address: URL) async -> Bool {
+        guard let health = try? await Server(url: address, key: "").health(timeout: .seconds(5)) else { return false }
+        return health.claimed != false && health.status != .down
     }
 }

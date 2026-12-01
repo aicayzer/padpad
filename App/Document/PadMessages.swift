@@ -5,6 +5,9 @@ import InkKitRTF
 struct PadMessage: Equatable {
     let text: String
     var hint: String?
+
+    /// The text and the hint as one run of sentences, for a place that shows a single line of text.
+    var sentences: String { hint.map { "\(text) \($0)" } ?? text }
 }
 
 /// A problem that needs a decision or blocks work, shown as a native alert.

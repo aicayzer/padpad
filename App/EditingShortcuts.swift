@@ -3,7 +3,7 @@ import KeyboardShortcuts
 import Observation
 
 enum EditingAction: String, CaseIterable, Identifiable, Codable {
-    case newFile, open, save, saveAs, restoreDefaultSize, copyAllContents, copyPath
+    case newFile, open, save, saveAs, restoreDefaultSize, copyAllContents, copyPath, allNotes
 
     var id: String { rawValue }
     var title: String {
@@ -15,6 +15,7 @@ enum EditingAction: String, CaseIterable, Identifiable, Codable {
         case .restoreDefaultSize: "Restore Default Size"
         case .copyAllContents: "Copy All Contents"
         case .copyPath: "Copy Path"
+        case .allNotes: "All Notes"
         }
     }
     var defaultShortcut: KeyboardShortcuts.Shortcut {
@@ -26,6 +27,7 @@ enum EditingAction: String, CaseIterable, Identifiable, Codable {
         case .restoreDefaultSize: .init(.zero, modifiers: .command)
         case .copyAllContents: .init(.c, modifiers: [.command, .shift])
         case .copyPath: .init(.c, modifiers: [.command, .option])
+        case .allNotes: .init(.o, modifiers: [.command, .shift])
         }
     }
 }
@@ -48,7 +50,7 @@ final class EditingShortcuts {
             shortcuts = saved.compactMapValues { $0 }
             // Missing original actions were explicitly disabled. Only newly introduced
             // actions receive defaults, and existing assignments always take priority.
-            for action in [EditingAction.restoreDefaultSize, .copyAllContents, .copyPath] where !saved.keys.contains(action) {
+            for action in Self.introducedActions where !saved.keys.contains(action) {
                 let shortcut = action.defaultShortcut
                 if globalShortcut() != shortcut && !shortcuts.values.contains(shortcut) {
                     shortcuts[action] = shortcut
@@ -56,11 +58,14 @@ final class EditingShortcuts {
             }
         } else {
             shortcuts = Self.standardShortcuts
-            for action in [EditingAction.restoreDefaultSize, .copyAllContents, .copyPath] where globalShortcut() == action.defaultShortcut {
+            for action in Self.introducedActions where globalShortcut() == action.defaultShortcut {
                 shortcuts[action] = nil
             }
         }
     }
+
+    /// Actions added after the first release, which get their default shortcut unless something already uses it.
+    private static let introducedActions: [EditingAction] = [.restoreDefaultSize, .copyAllContents, .copyPath, .allNotes]
 
     private static var standardShortcuts: [EditingAction: KeyboardShortcuts.Shortcut] {
         Dictionary(uniqueKeysWithValues: EditingAction.allCases.map { ($0, $0.defaultShortcut) })

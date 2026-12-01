@@ -27,7 +27,26 @@ final class ToolbarRefinementUITests: PadUITestCase {
                           settings.popUpButtons["draftKeeping"].frame.minY)
         XCTAssertLessThan(settings.popUpButtons["draftKeeping"].frame.minY,
                           settings.popUpButtons["draftLifetime"].frame.minY)
+        // This Mac is the default: the folder and Copy path show, and no Marfa notes settings.
+        XCTAssertEqual(settings.popUpButtons["saveDestination"].value as? String, "This Mac")
+        XCTAssertTrue(settings.buttons["chooseSaveFolder"].exists)
+        XCTAssertTrue(settings.switches["copyPathAfterSaving"].exists)
+        XCTAssertFalse(settings.popUpButtons["marfaType"].exists)
+        XCTAssertFalse(settings.popUpButtons["marfaSaved"].exists)
+        XCTAssertTrue(settings.staticTexts["Unsaved drafts clear 30 minutes after you close PadPad."].exists)
         attach(settings.screenshot(), name: "Files saving, drafts and names")
+        // Choosing Marfa… signed out opens Sign In, and Cancel keeps This Mac.
+        settings.popUpButtons["saveDestination"].click()
+        settings.menuItems["Marfa…"].click()
+        let signIn = settings.sheets.firstMatch
+        XCTAssertTrue(signIn.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(signIn.staticTexts["Sign In to Marfa"].exists)
+        XCTAssertTrue(signIn.textFields["marfaAddress"].exists)
+        XCTAssertTrue(signIn.buttons["marfaSignInWithCode"].exists)
+        attach(settings.screenshot(), name: "Sign In to Marfa")
+        signIn.buttons["Cancel"].click()
+        XCTAssertFalse(signIn.waitForExistence(timeout: 1))
+        XCTAssertEqual(settings.popUpButtons["saveDestination"].value as? String, "This Mac")
         settings.toolbars.buttons["General"].click()
         XCTAssertFalse(settings.switches["recordDiagnosticActivity"].exists)
         settings.toolbars.buttons["About"].click()

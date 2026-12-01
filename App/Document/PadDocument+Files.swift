@@ -210,7 +210,8 @@ extension PadDocument {
 
     func save() {
         if synchronizeEditorThen({ self.save() }) { return }
-        if keepsInMarfa {
+        // While Save to is Marfa, the quick pad's draft saves there, as a note window's does.
+        if keepsInMarfa || savesToMarfa {
             guard !isBusy, marfaLink != nil || isDirty else { return }
             Task { await saveToMarfa() }
             return
@@ -220,8 +221,8 @@ extension PadDocument {
         saveCurrent()
     }
 
-    /// A file window has a path to copy. A draft with text saves first, as Save does.
-    var canCopyPath: Bool { url != nil || hasDraftToSave }
+    /// A file window has a path to copy. A draft with text saves first, as Save does. A note from All Notes has no file.
+    var canCopyPath: Bool { url != nil || (hasDraftToSave && marfaNoteID == nil) }
 
     /// A draft that can become a file: it has unsaved text, or its text is kept in Marfa.
     var hasDraftToSave: Bool { isDirty || (keepsInMarfa && marfaLink != nil) }
@@ -241,7 +242,7 @@ extension PadDocument {
 
     func saveCurrent(copyingPath: Bool = false) {
         recordDiagnostic(.save)
-        let namesFile = url == nil && pendingName == nil
+        let namesFile = url == nil && fileStem == nil
         var observedBytes: Data?
         do {
             if let url {
@@ -267,8 +268,8 @@ extension PadDocument {
                 guard try obtainSaveFolderAccess() else { return }
                 let bytes = try currentFormat.encode(text)
                 let destination: URL
-                if let pendingName {
-                    destination = folder.appending(path: try PadFilename.filename(stem: pendingName, extension: currentFormat.rawValue))
+                if let fileStem {
+                    destination = folder.appending(path: try PadFilename.filename(stem: fileStem, extension: currentFormat.rawValue))
                     guard !FileManager.default.fileExists(atPath: destination.path) else { throw PadError.nameExists }
                     try bytes.write(to: destination, options: .withoutOverwriting)
                 } else {
@@ -316,8 +317,8 @@ extension PadDocument {
                 let name = targetFormat == nil ? url.lastPathComponent
                     : url.deletingPathExtension().appendingPathExtension(saveFormat.rawValue).lastPathComponent
                 suggestion = (name, nil)
-            } else if let pendingName {
-                suggestion = (try PadFilename.filename(stem: pendingName, extension: saveFormat.rawValue), nil)
+            } else if let fileStem {
+                suggestion = (try PadFilename.filename(stem: fileStem, extension: saveFormat.rawValue), nil)
             } else {
                 let now = currentDate()
                 let generated = try PadFilename.available(in: directory, parts: drafts.nameParts, format: saveFormat,
@@ -326,7 +327,7 @@ extension PadDocument {
                 suggestion = (generated.url.lastPathComponent, generated.number)
             }
         } catch {
-            report(error, during: url == nil && pendingName == nil ? .nameFormat : .saveAs)
+            report(error, during: url == nil && fileStem == nil ? .nameFormat : .saveAs)
             return
         }
         let destination = if let selectSaveFile {
@@ -468,7 +469,7 @@ extension PadDocument {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let name: String
         if let url { name = url.lastPathComponent }
-        else if let pendingName { name = "\(pendingName).\(currentFormat.rawValue)" }
+        else if let fileStem { name = "\(fileStem).\(currentFormat.rawValue)" }
         else { name = drafts.nextName(in: folder, format: currentFormat, now: currentDate()) ?? "Draft.\(currentFormat.rawValue)" }
         let snapshot = directory.appending(path: name)
         try currentFormat.encode(text).write(to: snapshot, options: .atomic)
@@ -487,7 +488,7 @@ extension PadDocument {
         } else {
             guard isDirty else { return true }
         }
-        if isQuickPad && drafts.saveAutomatically {
+        if isQuickPad && drafts.saveAutomatically && marfa?.settings.isOn != true {
             saveCurrent()
             return !isDirty
         }
@@ -539,7 +540,23 @@ extension PadDocument {
         guard captured else { return }
         operation = .transition
         defer { operation = nil }
-        if isDirty {
+        if keepsInMarfa {
+            // A note kept in Marfa closes once its text is safe there; otherwise it asks, and Save sends it again.
+            if !(await flushToMarfa()) {
+                let decision: PadUnsavedChangesDecision
+                if let resolveUnsavedChanges { decision = resolveUnsavedChanges() }
+                else { decision = await confirmFileClose() }
+                switch decision {
+                case .cancel: show(); return
+                case .save:
+                    guard await sendSave() else { show(); return }
+                case .discard:
+                    text = savedText
+                    dropMarfaLink()
+                }
+            }
+            marfaPause.cancel()
+        } else if isDirty {
             let decision: PadUnsavedChangesDecision
             if let resolveUnsavedChanges { decision = resolveUnsavedChanges() }
             else { decision = await confirmFileClose() }
@@ -575,6 +592,40 @@ extension PadDocument {
     func requestRename() {
         guard isActive, !isBusy, !onboarding.isPresented else { return }
         renameRequest += 1
+    }
+
+    /// Takes the name the person left in the name field. A name left as it was changes nothing, so clicking into the
+    /// name and out again never renames. A note's title in Marfa is taken as typed, with any character: only a file
+    /// name has to be one the file system allows.
+    @discardableResult
+    func commitName(_ draft: String) -> Bool {
+        let current = editableName
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard draft != current, trimmed != current else { return true }
+        guard namesMarfaNote else { return rename(to: draft) }
+        guard !isBusy else { return false }
+        guard !trimmed.isEmpty else {
+            report(PadError.emptyName, during: .rename)
+            return false
+        }
+        pendingName = trimmed
+        scheduleMarfaSend()
+        error = nil
+        announceFile("Renamed")
+        updateTitle()
+        return true
+    }
+
+    /// Whether the pad's name is the title of its note in Marfa, rather than a file's name: it is kept in Marfa, is a
+    /// note window, or goes to Marfa when it is saved, also before it has an item.
+    var namesMarfaNote: Bool {
+        url == nil && (keepsInMarfa || savesToMarfa || marfaNoteID != nil)
+    }
+
+    /// The pad's name as a file name stem, when it can be one. A note's title in Marfa may hold characters a file
+    /// name can't, and a file saved from it is then named as Save names a new draft.
+    var fileStem: String? {
+        pendingName.flatMap { try? PadFilename.validatedStem($0) }
     }
 
     @discardableResult
@@ -617,9 +668,12 @@ extension PadDocument {
                 let destination = folder.appending(path: name)
                 // Draft names refer to the configured save folder. Reject a
                 // collision now, while Save still guards against later races.
-                var attributes = stat()
-                let exists = destination.withUnsafeFileSystemRepresentation { lstat($0!, &attributes) == 0 }
-                guard !exists else { throw PadError.nameExists }
+                // A note in Marfa has no file, so no file can take its name.
+                if !(keepsInMarfa || savesToMarfa || marfaNoteID != nil) {
+                    var attributes = stat()
+                    let exists = destination.withUnsafeFileSystemRepresentation { lstat($0!, &attributes) == 0 }
+                    guard !exists else { throw PadError.nameExists }
+                }
                 pendingName = stem
                 // The name is the title of the item a pad kept in Marfa is kept in.
                 scheduleMarfaSend()
@@ -714,7 +768,7 @@ extension PadDocument {
         }
     }
 
-    private func confirmUnsavedChanges() -> PadUnsavedChangesDecision {
+    func confirmUnsavedChanges() -> PadUnsavedChangesDecision {
         let alert = NSAlert()
         alert.messageText = "Save changes?"
         alert.informativeText = "Save your changes to “\(displayName)” before continuing."

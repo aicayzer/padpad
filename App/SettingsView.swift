@@ -1,4 +1,5 @@
 import KeyboardShortcuts
+import Marfa
 import SwiftUI
 
 struct SettingsView: View {
@@ -10,6 +11,11 @@ struct SettingsView: View {
     @State private var showingResetConfirmation = false
     @State private var resetting = false
     @FocusState private var editingDimension: String?
+    @State private var signingIn = false
+    @State private var editingProperties = false
+    @State private var noteTypes: [ItemType] = []
+    @State private var tagsText = ""
+    @FocusState private var editingTags: Bool
 
     var body: some View {
         TabView {
@@ -171,7 +177,7 @@ struct SettingsView: View {
                 Toggle("Show format switch", isOn: $settings.showFormatToggle)
                     .accessibilityIdentifier("showFormatToggle")
             } header: { Text("Formats") } footer: {
-                if drafts.destination.convertsRichText { Text("Rich text pads go to Marfa as Markdown.") }
+                if workspace.marfa.settings.saveTo.convertsRichText { Text("Rich text pads go to Marfa as Markdown.") }
             }
         }.formStyle(.grouped)
     }
@@ -208,14 +214,16 @@ struct SettingsView: View {
 
     private var files: some View {
         @Bindable var drafts = document.drafts
+        @Bindable var marfa = workspace.marfa.settings
         return Form {
             Section {
-                Picker("Save to", selection: $drafts.destination) {
-                    ForEach(PadSaveDestination.allCases) { Text($0.title).tag($0) }
+                Picker("Save to", selection: Binding(get: { marfa.saveTo }, set: chooseSaveTo)) {
+                    Text(PadSaveDestination.thisMac.title).tag(PadSaveDestination.thisMac)
+                    Text(marfa.isOn ? "Marfa" : "Marfa…").tag(PadSaveDestination.marfa)
                 }
                 .tint(.primary)
                 .accessibilityIdentifier("saveDestination")
-                switch drafts.destination {
+                switch marfa.saveTo {
                 case .thisMac:
                     LabeledContent("Folder") {
                         HStack(spacing: 5) {
@@ -236,19 +244,38 @@ struct SettingsView: View {
                     }
                     Toggle("Copy path after saving", isOn: $drafts.copiesPathAfterSaving)
                         .accessibilityIdentifier("copyPathAfterSaving")
+                case .marfa:
+                    marfaAccount
+                    Picker("Saved", selection: $marfa.saved) {
+                        ForEach(PadMarfaPlace.allCases) { Text($0.title).tag($0) }
+                    }
+                    .tint(.primary)
+                    .accessibilityIdentifier("marfaSaved")
                 }
             } header: { Text("Saving") } footer: {
-                if document.needsFolderSelection, drafts.destination == .thisMac {
+                if document.needsFolderSelection, !marfa.isOn {
                     Text("Choose a folder here or when you first save.")
                 }
-                if let error = document.folderError { Text(error).foregroundStyle(Color("ErrorColor")) }
+                if let error = document.folderError, !marfa.isOn { Text(error).foregroundStyle(Color("ErrorColor")) }
+                if marfa.isOn, workspace.marfa.grantLacksType {
+                    Text("Sign in again to save notes as this type.").foregroundStyle(Color("ErrorColor"))
+                }
+                if let error = workspace.marfaError { Text(error).foregroundStyle(Color("ErrorColor")) }
             }
             Section {
-                Picker("Drafts", selection: $drafts.keeping) {
-                    ForEach(PadDraftKeeping.allCases) { Text($0.title).tag($0) }
+                if marfa.isOn {
+                    Picker("Drafts", selection: $marfa.drafts) {
+                        ForEach(PadMarfaDrafts.allCases) { Text($0.title).tag($0) }
+                    }
+                    .tint(.primary)
+                    .accessibilityIdentifier("draftKeeping")
+                } else {
+                    Picker("Drafts", selection: $drafts.keeping) {
+                        ForEach(PadDraftKeeping.allCases) { Text($0.title).tag($0) }
+                    }
+                    .tint(.primary)
+                    .accessibilityIdentifier("draftKeeping")
                 }
-                .tint(.primary)
-                .accessibilityIdentifier("draftKeeping")
                 Picker("Clear draft", selection: $drafts.reusePeriod) {
                     ForEach(PadReuse.allCases) { period in
                         Text(period.title).tag(period)
@@ -257,27 +284,110 @@ struct SettingsView: View {
                 .tint(.primary)
                 .accessibilityIdentifier("draftLifetime")
             } header: { Text("Drafts") } footer: {
-                Text(draftExplanation)
+                Text(Self.draftExplanation(drafts: drafts, marfa: marfa))
             }
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text("Name pattern").fixedSize()
                         Spacer(minLength: 0)
-                        Text(document.namePreview)
+                        Text(namePreview)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .help(document.namePreview)
-                            .accessibilityLabel("Name example: \(document.namePreview)")
+                            .help(namePreview)
+                            .accessibilityLabel("Name example: \(namePreview)")
                     }
                     PadNameField(parts: $drafts.nameParts).frame(height: 34)
                 }
                 Toggle("Restart numbering each day", isOn: $drafts.resetsNumberDaily)
                     .accessibilityIdentifier("resetNumberDaily")
-            } header: { Text("Names") }
-        }.formStyle(.grouped)
+            } header: { Text("Names") } footer: {
+                if marfa.isOn { Text("Used as each note’s title.") }
+            }
+            if marfa.isOn {
+                Section("Notes") {
+                    Picker("Save as", selection: Binding(get: { marfa.type }, set: { type in
+                        Task { await workspace.marfa.chooseType(type) }
+                    })) {
+                        ForEach(typeChoices, id: \.id) { Text($0.title).tag($0.id) }
+                    }
+                    .tint(.primary)
+                    .accessibilityIdentifier("marfaType")
+                    TextField("Tags", text: $tagsText, prompt: Text("None"))
+                        .focused($editingTags)
+                        .onSubmit { marfa.setTags(PadMarfaSettings.tags(from: tagsText)) }
+                        .onChange(of: editingTags) { _, editing in
+                            if !editing { marfa.setTags(PadMarfaSettings.tags(from: tagsText)) }
+                        }
+                        .accessibilityIdentifier("marfaTags")
+                    LabeledContent("Properties") {
+                        Text(PadMarfaPropertyRows.summary(of: marfa.properties)).foregroundStyle(.secondary)
+                        Button("Edit…") { editingProperties = true }
+                            .tint(.primary)
+                            .accessibilityIdentifier("editMarfaProperties")
+                    }
+                }
+                .task(id: marfa.server) { noteTypes = await workspace.marfa.noteTypes() }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { tagsText = marfa.tags.joined(separator: ", ") }
+        .onChange(of: marfa.tags) { _, tags in
+            if !editingTags { tagsText = tags.joined(separator: ", ") }
+        }
+        .sheet(isPresented: $signingIn) { PadMarfaSignInSheet(library: workspace.marfa) }
+        .sheet(isPresented: $editingProperties) {
+            PadMarfaPropertiesSheet(properties: marfa.properties) { marfa.setProperties($0) }
+        }
+    }
+
+    /// The owner's name over the address, with Sign Out…; Sign In… while the sign-in is gone or can't write the type.
+    private var marfaAccount: some View {
+        let library = workspace.marfa
+        let address = library.settings.displayAddress
+        return LabeledContent {
+            if library.problem == .signedOut || library.grantLacksType {
+                Button("Sign In…") { signingIn = true }
+                    .tint(.primary)
+                    .accessibilityIdentifier("marfaSignIn")
+            } else {
+                Button("Sign Out…") { Task { await workspace.signOutOfMarfa() } }
+                    .tint(.primary)
+                    .accessibilityIdentifier("marfaSignOut")
+            }
+        } label: {
+            if let name = library.accountName {
+                Text(name)
+                Text(address)
+            } else {
+                Text(address)
+            }
+        }
+        .accessibilityIdentifier("marfaAccount")
+    }
+
+    /// The types a note can be saved as, with the chosen one even before the copy lists it.
+    private var typeChoices: [(id: String, title: String)] {
+        let current = workspace.marfa.settings.type
+        var choices = noteTypes.map { (id: $0.id, title: $0.label ?? $0.id) }
+        if !choices.contains(where: { $0.id == current }) {
+            choices.insert((id: current, title: current == PadMarfaSettings.defaultType ? "Note" : current), at: 0)
+        }
+        return choices
+    }
+
+    private var namePreview: String {
+        workspace.marfa.settings.isOn ? document.drafts.nextNoteTitle(now: .now) : document.namePreview
+    }
+
+    /// Choosing Marfa while no usable sign-in is kept opens Sign In; canceling it keeps This Mac.
+    private func chooseSaveTo(_ choice: PadSaveDestination) {
+        switch choice {
+        case .thisMac: workspace.marfa.settings.saveTo = .thisMac
+        case .marfa: if !workspace.marfa.chooseMarfa() { signingIn = true }
+        }
     }
 
     private var enabledFormats: some View {
@@ -289,10 +399,19 @@ struct SettingsView: View {
         }
     }
 
-    private var draftExplanation: String {
-        let drafts = document.drafts
+    /// The Drafts footer: when unsaved drafts clear, and where they go.
+    static func draftExplanation(drafts: PadDraftSettings, marfa: PadMarfaSettings) -> String {
+        if marfa.isOn {
+            switch marfa.drafts {
+            case .untilCleared: return "Unsaved drafts clear \(drafts.clearingDescription)."
+            case .feed: return "Cleared drafts stay in your Marfa feed."
+            case .library: return "Cleared drafts stay in your Marfa library."
+            }
+        }
         switch drafts.keeping {
-        case .folder: return "PadPad saves drafts to the folder when you close it. A new draft starts \(drafts.clearingDescription)."
+        case .folder:
+            let next = drafts.reusePeriod == .alwaysNew ? "each time you open PadPad" : "\(drafts.reusePeriod.title) later"
+            return "PadPad saves drafts when you close it, and starts a new one \(next)."
         case .untilCleared: return "Unsaved drafts clear \(drafts.clearingDescription)."
         }
     }
@@ -370,7 +489,7 @@ struct SettingsView: View {
             }
             Section {
                 EditingShortcutSettings(shortcuts: document.editingShortcuts,
-                                        actions: [.newFile, .open, .save, .saveAs, .copyAllContents,
+                                        actions: [.newFile, .open, .allNotes, .save, .saveAs, .copyAllContents,
                                                   .copyPath, .restoreDefaultSize])
             } header: {
                 Text("In PadPad")

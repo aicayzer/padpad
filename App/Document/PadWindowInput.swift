@@ -117,6 +117,7 @@ final class PadWindowInput {
             case .restoreDefaultSize: restoreDefaultSize()
             case .copyAllContents: Task { await files.copyAllContents() }
             case .copyPath: files.copyFilePath()
+            case .allNotes: files.workspace?.showAllNotes()
             }
             return true
         }

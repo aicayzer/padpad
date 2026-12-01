@@ -403,7 +403,7 @@ final class PadDocument {
             case .saveAs: Task { await self.saveAs() }
             case .openSettings: self.showSettings()
             case .chooseFile: Task { await (self.workspace?.activeDocument ?? self).openPicker() }
-            case .convert, .signOut: break
+            case .convert, .signOut, .moveToTrash: break
             }
         }
     }

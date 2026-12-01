@@ -33,6 +33,7 @@ final class ToolbarRefinementUITests: PadUITestCase {
         XCTAssertTrue(settings.switches["copyPathAfterSaving"].exists)
         XCTAssertFalse(settings.popUpButtons["marfaType"].exists)
         XCTAssertFalse(settings.popUpButtons["marfaSaved"].exists)
+        XCTAssertFalse(settings.buttons["viewTrash"].exists)
         XCTAssertTrue(settings.staticTexts["Unsaved drafts clear 30 minutes after you close PadPad."].exists)
         attach(settings.screenshot(), name: "Files saving, drafts and names")
         // Choosing Marfa… signed out opens Sign In, and Cancel keeps This Mac.

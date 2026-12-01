@@ -59,6 +59,7 @@ final class PadAllNotesModel {
 struct PadAllNotesView: View {
     @Bindable var model: PadAllNotesModel
     let open: (Item) -> Void
+    let trash: (Item) -> Void
     let close: () -> Void
 
     var body: some View {
@@ -82,9 +83,14 @@ struct PadAllNotesView: View {
                 }
                 .tag(note.id)
             }
-            .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { ids in
+            .contextMenu(forSelectionType: String.self) { ids in
+                if ids.count == 1, let note = model.notes.first(where: { ids.contains($0.id) }) {
+                    Button("Move to Trash") { trash(note) }
+                }
+            } primaryAction: { ids in
                 if let id = ids.first, let note = model.notes.first(where: { $0.id == id }) { open(note) }
             }
+            .onDeleteCommand { if let note = model.selectedNote { trash(note) } }
             .overlay {
                 if model.notes.isEmpty, !model.isLoading {
                     Text(model.failed ? "Notes are unavailable." : model.query.isEmpty ? "No Notes" : "No Results")
@@ -112,7 +118,8 @@ final class PadAllNotesWindow: NSWindow, NSWindowDelegate {
     private let model: PadAllNotesModel
     private let onClose: () -> Void
 
-    init(library: PadMarfaLibrary, open: @escaping (Item) -> Void, onClose: @escaping () -> Void) {
+    init(library: PadMarfaLibrary, open: @escaping (Item) -> Void, trash: @escaping (Item, NSWindow) -> Void,
+         onClose: @escaping () -> Void) {
         model = PadAllNotesModel(library: library)
         self.onClose = onClose
         super.init(contentRect: NSRect(x: 0, y: 0, width: 480, height: 440),
@@ -124,6 +131,8 @@ final class PadAllNotesWindow: NSWindow, NSWindowDelegate {
         contentView = NSHostingView(rootView: PadAllNotesView(model: model, open: { [weak self] note in
             open(note)
             self?.close()
+        }, trash: { [weak self] note in
+            if let self { trash(note, self) }
         }, close: { [weak self] in self?.close() }))
         center()
     }
@@ -141,5 +150,87 @@ final class PadAllNotesWindow: NSWindow, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         model.cancel()
         onClose()
+    }
+}
+
+/// The notes in the Trash, each with Restore. PadPad offers no permanent delete: that takes a power it doesn't ask for
+/// at sign-in.
+struct PadTrashSheet: View {
+    let library: PadMarfaLibrary
+    @Environment(\.dismiss) private var dismiss
+    /// Nil until the Trash has been read.
+    @State private var notes: [PadTrashedNote]?
+    @State private var problem: String?
+    @State private var working = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Trash").font(.headline)
+            Group {
+                if let notes, !notes.isEmpty {
+                    List(notes) { row($0) }
+                        .accessibilityIdentifier("trashList")
+                } else if notes != nil {
+                    Text("The Trash is empty.").foregroundStyle(.secondary)
+                } else if problem == nil {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let problem {
+                Text(problem)
+                    .font(.callout)
+                    .foregroundStyle(Color("ErrorColor"))
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("trashProblem")
+            }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 420, height: 360)
+        .tint(.primary)
+        .task { await read() }
+    }
+
+    private func row(_ note: PadTrashedNote) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(note.name).lineLimit(1)
+                if let date = note.trashedAt {
+                    Text("Moved to the Trash \(date.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Button("Restore") { restore(note) }
+        }
+        .disabled(working)
+    }
+
+    private func restore(_ note: PadTrashedNote) {
+        working = true
+        problem = nil
+        Task {
+            defer { working = false }
+            do {
+                try await library.restore(note)
+                notes?.removeAll { $0.id == note.id }
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    private func read() async {
+        do {
+            notes = try await library.trashedNotes()
+            problem = nil
+        } catch {
+            if !Task.isCancelled { problem = error.localizedDescription }
+        }
     }
 }

@@ -120,6 +120,8 @@ struct PadHistoryItem: Identifiable {
     /// The pad the quick pad shows now, which the menu ticks.
     let isCurrent: Bool
     let open: @MainActor () -> Void
+    /// Asks to move a note to the Trash. Nil for a file.
+    var trash: (@MainActor () -> Void)?
 }
 
 /// History items under their day's heading: Today, Yesterday, then the date.
@@ -177,9 +179,11 @@ extension PadWorkspace {
         let shown = document.keepsInMarfa ? document.marfaLink?.itemID : nil
         let notes = marfa.recentNotes.map { note in
             PadHistoryItem(id: "marfa:" + note.id, name: Self.noteName(note), date: note.updatedDate ?? .distantPast,
-                           isCurrent: note.id == shown) { [weak self] in
+                           isCurrent: note.id == shown, open: { [weak self] in
                 Task { await self?.openNote(note.id) }
-            }
+            }, trash: { [weak self, weak document] in
+                self?.confirmMoveToTrash(note.id, name: Self.noteName(note), in: document?.panel)
+            })
         }
         return files + notes
     }

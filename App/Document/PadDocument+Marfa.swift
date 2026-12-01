@@ -60,8 +60,10 @@ final class PadMarfaLink {
     /// The fields the item's type keeps its title and text in, known once the pad first sends.
     var fields: (title: String, body: String)?
     var tier: Tier
-    /// The item left the copy, by a delete elsewhere. PadPad stops sending to it.
+    /// The item left the copy, by a delete elsewhere or a move to the Trash. PadPad stops sending to it.
     var deletedElsewhere = false
+    /// The person moved the item to the Trash from PadPad while the pad showed text Marfa didn't hold yet.
+    var trashedHere = false
     /// The server refused a write. PadPad stops sending until the person saves again.
     var refused = false
     /// What the pad says while `refused`, which depends on why Marfa didn't take the write.
@@ -259,7 +261,7 @@ extension PadDocument {
     /// Marfa from taking any pad.
     var marfaStandingMessage: PadMessage? {
         guard keepsInMarfa, let link = marfaLink else { return marfaWideMessage }
-        if link.deletedElsewhere { return Self.deletedElsewhere }
+        if link.deletedElsewhere { return link.trashedHere ? Self.movedToTrash : Self.deletedElsewhere }
         return link.refused ? link.refusal : marfaWideMessage
     }
 
@@ -931,6 +933,39 @@ extension PadDocument {
         return true
     }
 
+    /// Whether moving this pad's note to the Trash costs nothing on screen: the window shows only what Marfa holds and
+    /// nothing is on its way, so it can close, or the quick pad start a new draft, and Restore brings it all back.
+    var leavesForTrashCleanly: Bool {
+        guard !isBusy, marfaSendsInFlight == 0, let link = marfaLink, !link.refused, !link.deletedElsewhere,
+              link.failed.isEmpty, recoveredDraft == nil else { return false }
+        return keepsInMarfa && marfaHoldsText()
+    }
+
+    /// Before its note moves to the Trash, a pad showing text Marfa doesn't hold yet stops sending and keeps that
+    /// text, unsaved, as when the note is deleted elsewhere: Save keeps it as a new note. A send already on its way
+    /// finishes first, so its write goes before the move. Returns what undoes it, if the move can't be queued.
+    func keepTextThroughTrash() async -> (@MainActor () -> Void)? {
+        marfaPause.cancel()
+        _ = await marfaSending?.value
+        guard let link = marfaLink else { return nil }
+        marfaPause.cancel()
+        let wasDeleted = link.deletedElsewhere, wasTrashed = link.trashedHere
+        link.deletedElsewhere = true
+        link.trashedHere = true
+        let saved = savedText, shown = error
+        savedText = ""
+        notice = nil
+        error = Self.movedToTrash
+        return { [weak self, weak link] in
+            guard let self, let link else { return }
+            link.deletedElsewhere = wasDeleted
+            link.trashedHere = wasTrashed
+            savedText = saved
+            error = shown
+            scheduleMarfaSend()
+        }
+    }
+
     private func markDeletedElsewhere(_ link: PadMarfaLink) {
         link.deletedElsewhere = true
         guard link === marfaLink, keepsInMarfa else { return }
@@ -979,6 +1014,7 @@ extension PadDocument {
     }
 
     static let deletedElsewhere = PadMessage(text: "This pad was deleted in Marfa.", hint: "To keep it, save it again.")
+    static let movedToTrash = PadMessage(text: "This note was moved to the Trash.", hint: "To keep it, save it again.")
     static let keptBoth = PadMessage(text: "This pad changed on another device.",
                                      hint: "Marfa kept both versions. Your text is in a copy.")
 }

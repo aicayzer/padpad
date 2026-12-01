@@ -254,6 +254,45 @@ enum PadMarfaWrite: Sendable {
     case update(String, Edit)
     /// An edit made on a version older than the one the copy holds, which the server merges.
     case updateAsRead(String, Edit)
+    /// Moves a note to the Trash.
+    case trash(String)
+    /// Takes a note out of the Trash.
+    case restore(String)
+}
+
+/// A note in the Trash, as the Trash sheet lists it.
+struct PadTrashedNote: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    /// When it went to the Trash, where Marfa says.
+    let trashedAt: Date?
+}
+
+/// Why the Trash can't be read or changed, in PadPad's words.
+enum PadTrashProblem: LocalizedError, Equatable {
+    /// No sign-in, or Marfa refused the one kept.
+    case signedOut
+    /// Only the server answers for the Trash, and it can't be reached.
+    case offline
+    case notRestored
+
+    var errorDescription: String? {
+        switch self {
+        case .signedOut: "Sign in again to see the Trash."
+        case .offline: "PadPad can’t reach the Trash right now. Try again when you’re online."
+        case .notRestored: "PadPad couldn’t restore this note. Try again."
+        }
+    }
+}
+
+/// A move to or from the Trash that Marfa didn't take. It changed nothing and carries no text, so it is told once and
+/// let go of.
+struct PadTrashFailure: Equatable {
+    /// True for a restore, false for a move to the Trash.
+    let restoring: Bool
+    /// The note's name, where PadPad knows it.
+    let name: String?
+    let failure: PadMarfaFailure
 }
 
 /// PadPad's one working copy of a Marfa: opened with the sign-in's server, hydrated with the granted types in the
@@ -276,6 +315,8 @@ final class PadMarfaLibrary {
     typealias QueueReader = @Sendable (_ copy: WorkingCopy) async throws -> [QueuedWrite]
     /// Queues a pad's write in the copy.
     typealias Writer = @Sendable (_ copy: WorkingCopy, _ write: PadMarfaWrite) async throws -> QueuedWrite
+    /// Reads one page of the server's Trash for a type. Only the server answers it.
+    typealias BinReader = @Sendable (_ copy: WorkingCopy, _ type: String, _ cursor: String?) async throws -> BinPage
 
     /// What a closed store holds that the server hasn't taken, and the removal that loses exactly that.
     struct Unsent: Sendable {
@@ -356,6 +397,8 @@ final class PadMarfaLibrary {
     @ObservationIgnored var onAnswers: (@MainActor ([PadMarfaAnswer]) -> [String])?
     /// Called once each time a new problem appears.
     @ObservationIgnored var onProblem: (@MainActor (PadMarfaProblem) -> Void)?
+    /// Called once for each move to or from the Trash that Marfa didn't take.
+    @ObservationIgnored var onTrashFailure: (@MainActor (PadTrashFailure) -> Void)?
     /// Called when the copy opens, so a pad can send what waited for it.
     @ObservationIgnored var onOpen: (@MainActor () -> Void)?
     /// Called when a hydration finishes, so a pad can send what the copy couldn't take before it knew the type.
@@ -380,6 +423,9 @@ final class PadMarfaLibrary {
     @ObservationIgnored private let closer: Closer
     @ObservationIgnored private let queueReader: QueueReader
     @ObservationIgnored private let writer: Writer
+    @ObservationIgnored private let binReader: BinReader
+    /// The names of notes PadPad moved to or from the Trash, to tell a move Marfa didn't take.
+    @ObservationIgnored private var trashNames: [String: String] = [:]
     @ObservationIgnored private let retryDelay: @Sendable (_ failures: Int) -> Duration
     @ObservationIgnored private let files: StoreFiles
     @ObservationIgnored private var opening: Task<WorkingCopy?, Never>?
@@ -445,7 +491,12 @@ final class PadMarfaLibrary {
              case .create(let draft): try await copy.items.create(draft)
              case .update(let id, let edit): try await copy.items.update(id, edit)
              case .updateAsRead(let id, let edit): try await copy.items.updateAsRead(id, edit)
+             case .trash(let id): try await copy.items.delete(id)
+             case .restore(let id): try await copy.items.restore(id)
              }
+         },
+         binReader: @escaping BinReader = { copy, type, cursor in
+             try await copy.items.bin(type: type, after: cursor, limit: 100)
          },
          retryDelay: @escaping @Sendable (_ failures: Int) -> Duration = { .seconds(min(300, 5 << min($0, 6))) }) {
         self.settings = settings
@@ -459,6 +510,7 @@ final class PadMarfaLibrary {
         self.closer = closer
         self.queueReader = queueReader
         self.writer = writer
+        self.binReader = binReader
         self.retryDelay = retryDelay
         settings.onSaveToChange = { [weak self] _ in self?.saveToChanged() }
     }
@@ -988,7 +1040,7 @@ final class PadMarfaLibrary {
         var keys: [String] = []
         var groups: [String: [QueuedWrite]] = [:]
         var grouped = Set<String>()
-        for write in writes where !known.contains(write.id) {
+        for write in writes where !known.contains(write.id) && !Self.movesTrash(write.kind) {
             // A write waiting on a failed one is refused with it, so it is shown and taken with it.
             let joins = failure(of: write.verdict) != nil
                 || (write.verdict == nil && !grouped.isDisjoint(with: write.dependsOn))
@@ -1009,6 +1061,7 @@ final class PadMarfaLibrary {
             guard let onFailure, settings.settledWrites.isDisjoint(with: recovery.writes) else { continue }
             if let reason = onFailure(recovery) { settle(recovery.writes, because: reason) }
         }
+        await tellTrashFailures(in: writes, known: known, copy: copy)
         let settled = settings.settledWrites
         var forget: [String] = []
         // Latest first, so a write goes before the one it depends on.
@@ -1055,6 +1108,88 @@ final class PadMarfaLibrary {
             failure: failure,
             title: properties[titleField].map { $0 ?? "" } ?? row?.title,
             body: properties[bodyField].map { $0 ?? "" } ?? row?.body)
+    }
+
+    // MARK: Trash
+
+    /// Whether a write moves a note to or from the Trash, which carries no text.
+    nonisolated static func movesTrash(_ kind: WriteKind) -> Bool {
+        kind == .deleteItem || kind == .restoreItem
+    }
+
+    /// Tells once each move to or from the Trash that Marfa didn't take, and settles it, so the look through the queue
+    /// lets it go: a refused one is discarded and a held one withdrawn, which puts the note back where it was. A move
+    /// to the Trash of a note already there or gone did what it was for, so it goes without a word.
+    private func tellTrashFailures(in writes: [QueuedWrite], known: Set<String>, copy: WorkingCopy) async {
+        for write in writes where Self.movesTrash(write.kind) && !known.contains(write.id) {
+            guard let failure = failure(of: write.verdict) else { continue }
+            settings.settledWrites.insert(write.id)
+            if write.kind == .deleteItem, case .refused(let refusal)? = write.verdict,
+               refusal.trashed || refusal.code == "not_found" || refusal.reason == "not_found" { continue }
+            var name = write.itemId.flatMap { trashNames[$0] }
+            if name == nil, let id = write.itemId, let row = try? await copy.items.get(id) {
+                name = PadWorkspace.noteName(row)
+            }
+            onTrashFailure?(PadTrashFailure(restoring: write.kind == .restoreItem, name: name, failure: failure))
+        }
+    }
+
+    /// Queues a move of a note to the Trash. It goes when Marfa answers, like every write.
+    func moveToTrash(_ id: String, name: String) async throws {
+        guard isSignedIn, let copy = await workingCopy() else { throw PadTrashProblem.signedOut }
+        trashNames[id] = name
+        _ = try await writer(copy, .trash(id))
+        drainSoon()
+        refreshRecentNotes()
+    }
+
+    /// Queues a note's way back from the Trash. Marfa lists it in the Trash until it takes the restore.
+    func restore(_ note: PadTrashedNote) async throws {
+        guard isSignedIn, let copy = await workingCopy() else { throw PadTrashProblem.signedOut }
+        trashNames[note.id] = note.name
+        do {
+            _ = try await writer(copy, .restore(note.id))
+        } catch let error as MarfaError where error.isKeyRefusal {
+            throw PadTrashProblem.signedOut
+        } catch {
+            throw PadTrashProblem.notRestored
+        }
+        drainSoon()
+        refreshRecentNotes()
+    }
+
+    /// The notes of the notes' type in the Trash, newest first: a move still on its way shows only in the copy, and
+    /// every other is read from Marfa, so the list needs the server. A note whose restore Marfa hasn't taken yet is left
+    /// out.
+    func trashedNotes() async throws -> [PadTrashedNote] {
+        guard isSignedIn, let copy = await workingCopy() else { throw PadTrashProblem.signedOut }
+        let type = settings.type
+        var items: [Item] = []
+        do {
+            items = try await copy.items.list(ListFilters(types: [type], states: [.trashed])).rows
+            var cursor: String?
+            repeat {
+                let page = try await binReader(copy, type, cursor)
+                items += page.items
+                cursor = page.nextCursor
+            } while cursor != nil
+        } catch let error as MarfaError where error.isKeyRefusal {
+            throw PadTrashProblem.signedOut
+        } catch {
+            throw PadTrashProblem.offline
+        }
+        let restoring = (try? await queueReader(copy))?.filter { write in
+            guard write.kind == .restoreItem else { return false }
+            switch write.verdict {
+            case nil, .blocked(.credentialRefused, _)?: return true
+            default: return false
+            }
+        }.compactMap(\.itemId) ?? []
+        var seen = Set(restoring)
+        return items.compactMap { item -> PadTrashedNote? in
+            guard item.type == type, item.state == .trashed, seen.insert(item.id).inserted else { return nil }
+            return PadTrashedNote(id: item.id, name: PadWorkspace.noteName(item), trashedAt: item.trashedDate ?? item.updatedDate)
+        }.sorted { ($0.trashedAt ?? .distantPast) > ($1.trashedAt ?? .distantPast) }
     }
 
     /// Clears answered writes the pad has handled, so the store doesn't grow with every edit.

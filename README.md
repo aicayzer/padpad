@@ -16,6 +16,7 @@ A small place for text, Markdown, and RTF on your Mac. Keep a quick pad close at
 - Find and replace text in every document.
 - Save, rename, share, or copy your writing. Use File > Print to print or save a PDF.
 - Set a comfortable window size and reading width.
+- Optionally, choose Marfa in Settings > Files to save notes to your own Marfa and keep quick-pad drafts there. PadPad saves to your Mac unless you choose Marfa and sign in.
 - Show the quick pad or add text to it from Shortcuts, Spotlight, or Siri.
 
 ## Get PadPad

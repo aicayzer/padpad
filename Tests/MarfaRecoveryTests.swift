@@ -702,6 +702,59 @@ import Testing
         #expect(fixture.workspace.recoveredDrafts.all().map(\.text) == ["kept through a reset"])
     }
 
+    /// A later edit carries all of the pad's text, so the refused one costs nothing: the pad keeps sending and says
+    /// nothing.
+    @Test func aRefusedEditWhoseTextIsSafeLeavesThePadAsItIs() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("one")
+        fixture.fake.verdict = { _ in nil }
+        for text in ["one, two", "three"] {
+            pad.text = text
+            fixture.pause.fire()
+            await fixture.idle()
+        }
+        let first = try #require(fixture.updates(on: id).first)
+        let recovery = PadMarfaRecovery(id: first.id, writes: [first.id], itemID: id, createFailed: false,
+                                        failure: .refused(needsUpdate: false), title: nil, body: nil)
+        #expect(pad.takeMarfaFailure(recovery) == true)
+        #expect(pad.marfaLink?.refused == false)
+        #expect(pad.marfaLink?.itemID == id)
+        #expect(pad.error == nil)
+        #expect(!pad.isDirty)
+    }
+
+    /// An edit waiting on a create Marfa refused is refused with it, so its text isn't safe even before its own answer.
+    @Test func anEditWaitingOnARefusedCreateDoesNotCount() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        fixture.fake.verdict = { _ in nil }
+        for text in ["one", "one, two"] {
+            pad.text = text
+            fixture.pause.fire()
+            await fixture.idle()
+        }
+        let create = try #require(fixture.creates.last)
+        let id = try #require(create.itemId)
+        let edit = try #require(fixture.updates(on: id).last)
+        try #require(edit.dependsOn.contains(create.id))
+        let link = try #require(pad.marfaLink)
+        let fields = try #require(link.fields)
+        let library = fixture.library
+        #expect(library.latest(on: id, among: link.writes, fields: fields)?.body == "one, two")
+        fixture.reads.queueShows = { write in
+            var shown = write
+            if write.id == create.id { shown.verdict = Self.refused }
+            return shown
+        }
+        let working = try #require(await library.workingCopy())
+        _ = try await library.queuedWrites(in: working)
+        #expect(library.safeFields(on: id, among: link.writes, fields: fields).body == nil)
+        #expect(!pad.marfaHoldsText())
+    }
+
     @Test func savingAgainAfterARefusedCreateLeavesTheOldItemBehind() async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }
@@ -981,6 +1034,8 @@ import Testing
         fixture.fake.verdict = { _ in nil }
         let first = try await queueUpdate("Trip\none", in: fixture)
         let second = try await queueUpdate("Trip\none\ntwo", in: fixture)
+        // Typed before the refusal and not sent yet, so no write carries all of the text and the refusal stops the pad.
+        pad.text = "Trip\none\ntwo\nthree"
         fixture.fake.verdict = { $0.id == first.id ? Self.refused : nil }
         try await fixture.drain()
         try await fixture.heard(first.id)
@@ -1002,7 +1057,7 @@ import Testing
         await fixture.library.recoveriesFinished()
         #expect(pad.isDirty)
         clearAfterExpiry(pad)
-        #expect(pad.text == "Trip\none\ntwo")
+        #expect(pad.text == "Trip\none\ntwo\nthree")
         #expect(fixture.recovered.isEmpty)
     }
 

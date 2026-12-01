@@ -955,6 +955,17 @@ final class PadMarfaLibrary {
         var steps: [(order: Int, apply: (inout [String: PadMarfaFields]) -> Void)] = held.map { id, entry in
             (entry.order, { $0[id] = PadMarfaFields(entry.text) })
         }
+        // A write waiting on one Marfa didn't take, or on an unanswered one the caller leaves out, goes with it, so it
+        // never counts.
+        var doomed = Set<String>()
+        for (id, entry) in mirror.sorted(by: { $0.value.order < $1.value.order }) {
+            let verdict = entry.write.verdict
+            let unanswered = verdict == nil || verdict.map { if case .blocked = $0 { true } else { false } } == true
+            if PadMarfaFailure(verdict) != nil || (unanswered && excluding.contains(id))
+                || !doomed.isDisjoint(with: entry.write.dependsOn) {
+                doomed.insert(id)
+            }
+        }
         for id in writes {
             guard let (write, place) = mirror[id], let target = write.itemId else { continue }
             let carried = PadMarfaFields(write, fields: fields)
@@ -964,8 +975,7 @@ final class PadMarfaLibrary {
             case .conflicted(let copy?, _, _)?:
                 steps.append((place, { $0[copy] = $0[target, default: PadMarfaFields()].taking(carried) }))
             case nil, .blocked?:
-                guard !excluding.contains(id), !settled.contains(id),
-                      PadMarfaFailure(write.verdict) == nil else { continue }
+                guard !excluding.contains(id), !settled.contains(id), !doomed.contains(id) else { continue }
                 steps.append((place, { $0[target, default: PadMarfaFields()].take(carried) }))
             default:
                 continue

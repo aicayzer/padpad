@@ -293,10 +293,10 @@ extension PadDocument {
     }
 
     /// Takes writes Marfa didn't take, if they are the pad's. Nil when they aren't, or when the pad can't show their
-    /// text, so the library shows it in a draft of its own. On the pad's item it stops sending and says so, until the
-    /// person saves again. True when the pad's text stays safe without the writes, as `marfaHoldsText(excluding:)`
-    /// says, so they can go. Otherwise false: the pad keeps them while it shows their text, and after a failure on an
-    /// item it left, it sends all of its text where it is now.
+    /// text, so the library shows it in a draft of its own. True when the pad's text stays safe without the writes, as
+    /// `marfaHoldsText(excluding:)` says, so they can go and the pad goes on as it is. Otherwise false: on the pad's
+    /// item it stops sending and says so, until the person saves again; the pad keeps the writes while it shows their
+    /// text; and after a failure on an item it left, it sends all of its text where it is now.
     ///
     /// While Marfa is off the pad is a local draft, which clears as one, so the text opens in a draft of its own, and
     /// the pad sends all of its text when Marfa turns on again.
@@ -309,16 +309,17 @@ extension PadDocument {
         guard let link = marfaLink, !link.writes.isDisjoint(with: recovery.writes), keepsInMarfa else { return nil }
         let fresh = recovery.writes.subtracting(link.handled)
         link.handled.formUnion(fresh)
+        // Writes that carry nothing the pad still needs cost nothing, so the pad goes on as it is.
+        if marfaHoldsText(excluding: recovery.writes) {
+            link.failed.subtract(recovery.writes)
+            return true
+        }
         let onItem = recovery.itemID == nil || recovery.itemID == link.itemID
         if !fresh.isEmpty, onItem {
             // Said again on a pad already refused, since a send during a read may have marked it saved.
             stopSending(link, after: recovery.createFailed ? .createItem : .updateItem)
             notice = nil
             error = recovery.failure.padMessage
-        }
-        if marfaHoldsText(excluding: recovery.writes) {
-            link.failed.subtract(recovery.writes)
-            return true
         }
         link.failed.formUnion(recovery.writes)
         if !fresh.isEmpty, !onItem { scheduleMarfaSend() }

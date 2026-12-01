@@ -40,7 +40,7 @@ import Testing
                     return
                 }
                 seedTally.add(walk)
-                if walk.unmodelled != nil { seedTally.unmodelled += 1 }
+                if walk.unmodeled != nil { seedTally.unmodeled += 1 }
             }
             print("Interleavings from seed \(seed): \(Self.walks) walks of \(Self.length) random steps, \(seedTally.description)")
             tally.add(seedTally)
@@ -58,7 +58,7 @@ import Testing
         #expect(tally.lateReads > 0)
         #expect(tally.answeredDuringQueueRead > 0)
         #expect(tally.answeredDuringWrite > 0)
-        #expect(tally.unmodelled * 4 < Self.seeds.count * Self.walks, "too few walks reach the end the fake can model")
+        #expect(tally.unmodeled * 4 < Self.seeds.count * Self.walks, "too few walks reach the end the fake can model")
     }
 
     /// Walks that reach each way PadPad once broke a promise.
@@ -118,7 +118,7 @@ import Testing
         let walk = try await Walk()
         defer { walk.cleanUp() }
         if let failure = try await walk.run(steps) { Issue.record("\(failure)") }
-        #expect(walk.unmodelled == nil, "the fake can't model this walk: \(walk.unmodelled ?? "")")
+        #expect(walk.unmodeled == nil, "the fake can't model this walk: \(walk.unmodeled ?? "")")
     }
 }
 
@@ -193,7 +193,7 @@ struct WalkTally: CustomStringConvertible {
     var answeredDuringQueueRead = 0
     var answeredDuringWrite = 0
     /// Walks that stopped where the fake can't follow the core.
-    var unmodelled = 0
+    var unmodeled = 0
     var verdicts: [String: Int] = [:]
 
     @MainActor mutating func add(_ walk: Walk) {
@@ -225,7 +225,7 @@ struct WalkTally: CustomStringConvertible {
         lateReads += other.lateReads
         answeredDuringQueueRead += other.answeredDuringQueueRead
         answeredDuringWrite += other.answeredDuringWrite
-        unmodelled += other.unmodelled
+        unmodeled += other.unmodeled
         verdicts.merge(other.verdicts, uniquingKeysWith: +)
     }
 
@@ -237,7 +237,7 @@ struct WalkTally: CustomStringConvertible {
             + "\(answeredDuringQueueRead) answers while a send read the queue, "
             + "\(answeredDuringWrite) answers before the pad learned of its write, "
             + "\(lateCopies) conflict copies read late (\(lateReads) late reads), "
-            + "\(recovered) drafts shown again, \(unmodelled) walks stopped where the fake can't follow the core; "
+            + "\(recovered) drafts shown again, \(unmodeled) walks stopped where the fake can't follow the core; "
             + "PadPad's writes answered: \(answers)"
     }
 }
@@ -394,7 +394,7 @@ final class Walk {
     private var broken: String?
     /// Why the walk stopped early: the fake refused a drain it can't answer as the core does, such as a conflict whose
     /// copy a later edit of PadPad's continues (`edit-follows-copy`). What the walk did up to there still holds.
-    private(set) var unmodelled: String?
+    private(set) var unmodeled: String?
 
     init() async throws {
         fixture = try await MarfaFixture(destination: .feed, reopens: true)
@@ -416,10 +416,10 @@ final class Walk {
         for (index, step) in steps.enumerated() {
             do {
                 if try await perform(step) { performed += 1 } else { skipped += 1 }
-            } catch is FakeCopyError where unmodelled != nil {
+            } catch is FakeCopyError where unmodeled != nil {
                 return nil
             }
-            if unmodelled != nil { return nil }
+            if unmodeled != nil { return nil }
             if let broken = try await check(final: false) { return "after step \(index + 1) (\(step.rawValue)): \(broken)" }
         }
         if isOff {
@@ -432,10 +432,10 @@ final class Walk {
         }
         do {
             for _ in 0..<3 { try await drain(.take) }
-        } catch is FakeCopyError where unmodelled != nil {
+        } catch is FakeCopyError where unmodeled != nil {
             return nil
         }
-        if unmodelled != nil { return nil }
+        if unmodeled != nil { return nil }
         if let broken = try await check(final: true) { return "after the last answers: \(broken)" }
         return nil
     }
@@ -660,7 +660,7 @@ final class Walk {
         do {
             return try await fixture.fake.copy.queue.drain()
         } catch let error as FakeCopyError {
-            unmodelled = unmodelled ?? error.localizedDescription
+            unmodeled = unmodeled ?? error.localizedDescription
             throw error
         }
     }

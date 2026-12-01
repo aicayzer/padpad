@@ -479,7 +479,7 @@ import Testing
         let address = try #require(fixture.settings.serverURL)
         func signIn() async throws {
             if withCode {
-                _ = try await library.startCodeSignIn(to: address).finish()
+                _ = try await library.startCodeSignIn(to: address)?.finish()
             } else {
                 try await library.signInWithBrowser(to: address)
             }
@@ -505,7 +505,7 @@ import Testing
     }
 
     /// Before Save to is Marfa, a sign-in whose approval left out writing the type keeps This Mac, and only the Sign In
-    /// sheet says so.
+    /// sheet says so. Nothing uses that sign-in, so it is ended.
     @Test(arguments: [false, true])
     func aSignInLeftOutWhileOnThisMacKeepsThisMac(_ withCode: Bool) async throws {
         let fixture = try await MarfaFixture(setup: .off, signedIn: false)
@@ -515,7 +515,7 @@ import Testing
         fixture.signIns.leftOut = ["offline_access", "core.note:write"]
         await #expect(throws: PadSignInOutcome.scopesLeftOut(["core.note:write"])) {
             if withCode {
-                _ = try await library.startCodeSignIn(to: address).finish()
+                _ = try await #require(library.startCodeSignIn(to: address)).finish()
             } else {
                 try await library.signInWithBrowser(to: address)
             }
@@ -523,6 +523,23 @@ import Testing
         #expect(fixture.settings.saveTo == .thisMac)
         #expect(library.problem == nil)
         #expect(fixture.pad.error == nil)
+        #expect(fixture.signIns.signOuts == 1)
+        #expect(try fixture.signIns.server(at: address) == nil)
+        #expect(!library.isSignedIn)
+    }
+
+    /// A code sign-in, like the browser's, uses a sign-in already kept for the address that writes the type, and starts
+    /// none.
+    @Test func aCodeSignInUsesAKeptSignInThatWritesTheType() async throws {
+        let fixture = try await MarfaFixture(setup: .off)
+        defer { fixture.cleanUp() }
+        let address = try #require(fixture.settings.serverURL)
+        fixture.signIns.keptScopes = ["core.note:write", "profile.name:read"]
+        #expect(try await fixture.library.startCodeSignIn(to: address) == nil)
+        #expect(fixture.signIns.codeSignIns == 0)
+        #expect(fixture.settings.saveTo == .marfa)
+        await fixture.library.switching?.value
+        #expect(await fixture.library.workingCopy() != nil)
     }
 
     /// The package adds `offline_access` to every request, and PadPad never reads the owner's name to write. PadPad
@@ -535,7 +552,7 @@ import Testing
         let address = try #require(fixture.settings.serverURL)
         func signIn() async throws {
             if withCode {
-                _ = try await library.startCodeSignIn(to: address).finish()
+                _ = try await library.startCodeSignIn(to: address)?.finish()
             } else {
                 try await library.signInWithBrowser(to: address)
             }
@@ -827,11 +844,29 @@ import Testing
         defer { fixture.cleanUp() }
         fixture.signIns.keptScopes = ["core.task:write", "profile.name:read"]
         let address = try #require(fixture.settings.serverURL)
-        let started = try await fixture.library.startCodeSignIn(to: address)
+        let started = try #require(await fixture.library.startCodeSignIn(to: address))
         await #expect(throws: PadSignInOutcome.typeNotGranted) { try await started.finish() }
         #expect(fixture.settings.saveTo == .thisMac)
+        #expect(fixture.signIns.signOuts == 1)
+        #expect(!fixture.library.isSignedIn)
         #expect(PadSignInOutcome.typeNotGranted.message?.hasPrefix("Marfa allowed PadPad less") == true)
         #expect(PadSignInOutcome.canceled.message == nil)
+    }
+
+    /// On the server PadPad keeps notes on, a sign-in that can't write the type replaced the one the copy used, so the
+    /// copy goes on with it and the pads say what Marfa didn't allow. It isn't ended, since the copy uses it.
+    @Test func aSignInThatCantWriteTheTypeOnTheServerInUseSaysSo() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let library = fixture.library
+        fixture.signIns.keptScopes = ["core.task:write", "profile.name:read"]
+        let address = try #require(fixture.settings.serverURL)
+        let started = try #require(await library.startCodeSignIn(to: address))
+        await #expect(throws: PadSignInOutcome.typeNotGranted) { try await started.finish() }
+        try await waitUntil("the copy to open") { library.copy != nil }
+        #expect(fixture.signIns.signOuts == 0)
+        #expect(library.problem == .scopesLeftOut(["core.note:write"]))
+        #expect(fixture.settings.saveTo == .marfa)
     }
 
     /// Choosing another type in Save as and signing in again replaces the kept sign-in. The new one still writes the type
@@ -2489,6 +2524,7 @@ final class ScriptedSignIns: PadSignIns {
         var scopes: [String]?
         var name: String?
         var browserSignIns = 0
+        var codeSignIns = 0
         var leftOut: [String] = []
     }
 
@@ -2524,6 +2560,7 @@ final class ScriptedSignIns: PadSignIns {
     }
 
     var browserSignIns: Int { state.withLock { $0.browserSignIns } }
+    var codeSignIns: Int { state.withLock { $0.codeSignIns } }
 
     /// The scopes the next sign-ins' approvals leave out.
     var leftOut: [String] {
@@ -2555,6 +2592,7 @@ final class ScriptedSignIns: PadSignIns {
     func answers(at address: URL) async -> Bool { true }
 
     func startCodeSignIn(to address: URL, scopes: [String]) async throws -> PadCodeSignIn {
+        state.withLock { $0.codeSignIns += 1 }
         let leftOut = leftOut
         return PadCodeSignIn(code: "ABCD-EFGH", address: address, completeAddress: nil, expiresAt: .distantFuture,
                              finish: { leftOut })

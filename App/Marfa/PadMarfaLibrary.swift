@@ -589,7 +589,12 @@ final class PadMarfaLibrary {
 
     /// Starts a sign-in to `address` that the person approves with a code on any device, asking for what the browser
     /// asks for. Its `finish` does what a browser sign-in does once it is approved. Both throw a `PadSignInOutcome`.
-    func startCodeSignIn(to address: URL) async throws -> PadCodeSignIn {
+    /// Nil when a sign-in already kept for the address writes the type, which is used as it is, as the browser's is.
+    func startCodeSignIn(to address: URL) async throws -> PadCodeSignIn? {
+        if holdsUsableSignIn(at: address) {
+            try await finishSignIn(at: address, fresh: false)
+            return nil
+        }
         let started: PadCodeSignIn
         do {
             started = try await signIns.startCodeSignIn(to: address, scopes: scopesToAsk(at: address))
@@ -641,17 +646,23 @@ final class PadMarfaLibrary {
         leftOut.filter { !SystemPadSignIns.lacks(type, in: [$0]) }
     }
 
-    /// After a sign-in: a sign-in that can't write the notes' type is not used, and throws `scopesLeftOut` when its
-    /// approval left out scopes PadPad needs, else `typeNotGranted`. Then, on the server PadPad keeps notes on, the pads
-    /// say what Marfa didn't allow until a later sign-in or sign-out. Otherwise the address is kept and Save to becomes
-    /// Marfa, which opens the copy. A `fresh` sign-in always opens the copy again, so it uses the new credential.
+    /// After a sign-in: a sign-in that can't write the notes' type throws `scopesLeftOut` when its approval left out
+    /// scopes PadPad needs, else `typeNotGranted`. It replaced the sign-in kept for the server, so on the server PadPad
+    /// keeps notes on, the copy goes on with it, sending what it allows, and the pads say what Marfa didn't allow until a
+    /// later sign-in or sign-out. Anywhere else nothing uses it, so it is ended. Otherwise the address is kept and Save
+    /// to becomes Marfa, which opens the copy. A `fresh` sign-in always opens the copy again, so it uses the new
+    /// credential.
     private func finishSignIn(at address: URL, fresh: Bool, leftOut: [String] = []) async throws {
-        if !leftOut.isEmpty {
-            if settings.isOn, settings.serverURL == address { await restart(leftOut: leftOut) }
-            throw PadSignInOutcome.scopesLeftOut(leftOut)
-        }
-        if let scopes = try? signIns.scopes(at: address), SystemPadSignIns.lacks(settings.type, in: scopes) {
-            throw PadSignInOutcome.typeNotGranted
+        let lacksType = (try? signIns.scopes(at: address)).map { SystemPadSignIns.lacks(settings.type, in: $0) } ?? false
+        if !leftOut.isEmpty || lacksType {
+            if settings.isOn, settings.serverURL == address {
+                await restart(leftOut: leftOut.isEmpty ? ["\(settings.type):write"] : leftOut)
+            } else {
+                _ = try? await signIns.signOut(of: address)
+                // Save to is This Mac on this server, so the copy stops sending the writes it kept with that sign-in.
+                if settings.serverURL == address { await restart() }
+            }
+            throw leftOut.isEmpty ? PadSignInOutcome.typeNotGranted : PadSignInOutcome.scopesLeftOut(leftOut)
         }
         let changedServer = settings.serverURL != address
         settings.server = address.absoluteString

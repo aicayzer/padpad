@@ -76,7 +76,7 @@ struct MarfaServerTests {
 
         // 5. With the server out of reach, writes wait in the queue, and nothing is said about it.
         signIns.use(unreachable)
-        _ = try await library.startCodeSignIn(to: address).finish()
+        _ = try await library.startCodeSignIn(to: address)?.finish()
         copy = try #require(await library.workingCopy())
         await send("PadPad server test \(run)\n\nfirst, second, offline")
         #expect(!pad.isDirty)
@@ -93,7 +93,7 @@ struct MarfaServerTests {
 
         // The server answers again, and the queue drains.
         signIns.use(good)
-        _ = try await library.startCodeSignIn(to: address).finish()
+        _ = try await library.startCodeSignIn(to: address)?.finish()
         copy = try #require(await library.workingCopy())
         // A code sign-in opens the copy again, and the copy takes a delete only once it is whole.
         try await waitUntil("the copy to hydrate again", timeout: .seconds(30)) { library.hasHydrated }

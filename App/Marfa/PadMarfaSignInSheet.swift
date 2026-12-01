@@ -142,9 +142,10 @@ struct PadMarfaSignInSheet: View {
             }
             do {
                 if withCode {
-                    let sign = try await library.startCodeSignIn(to: url)
-                    codeSignIn = sign
-                    _ = try await sign.finish()
+                    if let sign = try await library.startCodeSignIn(to: url) {
+                        codeSignIn = sign
+                        _ = try await sign.finish()
+                    }
                 } else {
                     try await library.signInWithBrowser(to: url)
                 }

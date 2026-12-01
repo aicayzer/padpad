@@ -76,7 +76,8 @@ import Testing
         // Marfa stops trying a write on the pad the person is looking at, and the person saves again.
         [.typeBelow, .pause, .block, .type, .save, .take],
         [.typeBelow, .pause, .take, .typeBelow, .pause, .dead, .quit, .save, .take],
-        // Marfa stops trying a send typed over another device's rename, and the person saves again.
+        // Marfa stops trying a send typed over another device's rename, and the person saves again. The held row shows
+        // the unanswered save over the rename, so an edit after it that went on the held version would overwrite it.
         [.typeBelow, .pause, .take, .editBody, .type, .rename, .pause, .dead, .save, .type, .pause],
         // Marfa turns off before it answers the draft, the draft clears, and then Marfa refuses it.
         [.typeBelow, .pause, .off, .clear, .refuse],

@@ -386,8 +386,9 @@ extension PadDocument {
     /// At Off the pad first queues what isn't safe yet, typed just before, and the copy closes only after the task this
     /// returns. A sign-out removes the copy once the person agreed to lose its unsent writes, so writes Marfa didn't take
     /// go with it, and the pad drops its item. While the copy stays, they stay in it until a look through it shows their
-    /// text in a draft of its own, and the pad keeps them and doesn't clear until then. The pad keeps its item too, and
-    /// goes on in it if Marfa turns on again before the draft clears.
+    /// text in a draft of its own, and the pad keeps them and doesn't clear until then. A pad with an item keeps it too,
+    /// and goes on in it if Marfa turns on again before the draft clears. A pad with no item, or whose item was deleted
+    /// in Marfa, has none to go on in.
     func becomeLocalDraft(keepingItem: Bool) -> Task<Bool, Never>? {
         guard keepingItem else {
             marfaPause.cancel()
@@ -411,7 +412,8 @@ extension PadDocument {
         return nil
     }
 
-    /// The pad becomes a local draft once Marfa is off, keeping its item to go on in when Marfa turns on again.
+    /// The pad becomes a local draft once Marfa is off, keeping its item, if it has one, to go on in when Marfa turns on
+    /// again. With no item it lets go of the link, unless the link holds writes Marfa didn't take.
     private func leaveMarfa() {
         marfaPause.cancel()
         guard let link = marfaLink else { return }

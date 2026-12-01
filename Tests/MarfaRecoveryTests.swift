@@ -1074,6 +1074,24 @@ import Testing
         #expect(try await fixture.queued().contains { $0.id == refused.id })
     }
 
+    /// The person deletes the text Marfa refused, so what the pad shows is safe in Marfa again and the pad clears,
+    /// letting the refused write go without a draft of its own.
+    @Test func refusedTextThePersonEditedAwayDoesNotKeepThePad() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let refused = try await refuseAnEdit(in: fixture)
+        pad.text = "kept"
+        try #require(pad.marfaHoldsText())
+        clearAfterExpiry(pad)
+        await fixture.idle()
+        await fixture.library.recoveriesFinished()
+        #expect(pad.text.isEmpty)
+        #expect(pad.marfaLink == nil)
+        #expect(fixture.recovered.isEmpty)
+        #expect(try await !fixture.queued().contains { $0.id == refused.id })
+    }
+
     /// The person takes back an edit while its send waits on the item read, so the pad looks saved, and the pad comes
     /// back after its time away. It doesn't clear while the send is on its way.
     @Test func aPadDoesNotClearWhileASendIsOnItsWay() async throws {

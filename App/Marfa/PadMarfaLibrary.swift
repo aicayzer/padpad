@@ -570,15 +570,15 @@ final class PadMarfaLibrary {
         }
     }
 
-    /// Signs in to `address` through the browser, asking to write the notes' type and read the owner's name, then
-    /// keeps the address, chooses Marfa in Save to, and opens the copy with the new sign-in. A sign-in already kept
-    /// for the address that writes the type is used as it is. Throws a `PadSignInOutcome`.
+    /// Signs in to `address` through the browser, asking for `scopesToAsk(at:)`, then keeps the address, chooses Marfa
+    /// in Save to, and opens the copy with the new sign-in. A sign-in already kept for the address that writes the type
+    /// is used as it is. Throws a `PadSignInOutcome`.
     func signInWithBrowser(to address: URL) async throws {
         let kept = holdsUsableSignIn(at: address)
         var leftOut: [String] = []
         if !kept {
             do {
-                leftOut = Self.needed(in: try await signIns.signInWithBrowser(to: address, type: settings.type),
+                leftOut = Self.needed(in: try await signIns.signInWithBrowser(to: address, scopes: scopesToAsk(at: address)),
                                       for: settings.type)
             } catch {
                 throw PadSignInOutcome(error)
@@ -587,12 +587,12 @@ final class PadMarfaLibrary {
         try await finishSignIn(at: address, fresh: !kept, leftOut: leftOut)
     }
 
-    /// Starts a sign-in to `address` that the person approves with a code on any device. Its `finish` does what a
-    /// browser sign-in does once it is approved. Both throw a `PadSignInOutcome`.
+    /// Starts a sign-in to `address` that the person approves with a code on any device, asking for what the browser
+    /// asks for. Its `finish` does what a browser sign-in does once it is approved. Both throw a `PadSignInOutcome`.
     func startCodeSignIn(to address: URL) async throws -> PadCodeSignIn {
         let started: PadCodeSignIn
         do {
-            started = try await signIns.startCodeSignIn(to: address, type: settings.type)
+            started = try await signIns.startCodeSignIn(to: address, scopes: scopesToAsk(at: address))
         } catch {
             throw PadSignInOutcome(error)
         }
@@ -627,6 +627,12 @@ final class PadMarfaLibrary {
     private func holdsUsableSignIn(at address: URL) -> Bool {
         guard (try? signIns.server(at: address)) != nil, let scopes = try? signIns.scopes(at: address) else { return false }
         return !SystemPadSignIns.lacks(settings.type, in: scopes)
+    }
+
+    /// What a sign-in to `address` asks for: writing the notes' type, and what the sign-in it replaces writes, since
+    /// pads, notes and queued writes may still be of a type chosen before.
+    private func scopesToAsk(at address: URL) -> [String] {
+        SystemPadSignIns.scopes(for: settings.type, keeping: (try? signIns.scopes(at: address)) ?? [])
     }
 
     /// The scopes among those an approval left out that PadPad needs. The package adds `offline_access` to every

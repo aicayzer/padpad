@@ -15,12 +15,12 @@ protocol PadSignIns: Sendable {
     /// server came from a key, whose reach PadPad cannot read.
     func scopes(at address: URL) throws -> [String]?
 
-    /// Signs in through the system's web authentication session over PadPad's window, asking to write `type`. Returns
-    /// the scopes asked for that the owner's approval left out.
-    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String]
+    /// Signs in through the system's web authentication session over PadPad's window, asking for `scopes`. Returns the
+    /// scopes asked for that the owner's approval left out.
+    @MainActor func signInWithBrowser(to address: URL, scopes: [String]) async throws -> [String]
 
-    /// Starts a device sign-in: the person approves it with a code on any device. It asks for what the browser asks for.
-    func startCodeSignIn(to address: URL, type: String) async throws -> PadCodeSignIn
+    /// Starts a device sign-in, asking for `scopes`: the person approves it with a code on any device.
+    func startCodeSignIn(to address: URL, scopes: [String]) async throws -> PadCodeSignIn
 
     /// Forgets the sign-in on this Mac and ends it at the server.
     func signOut(of address: URL) async throws -> SignOutOutcome
@@ -34,10 +34,15 @@ protocol PadSignIns: Sendable {
 }
 
 extension PadSignIns {
-    /// What PadPad asks the owner to approve: writing the notes' type, which includes reading it, and reading the
-    /// owner's name for the account row. Every credential reads the list of types, and the package adds
-    /// `offline_access`.
-    static func scopes(for type: String) -> [String] { ["\(type):write", nameScope] }
+    /// What PadPad asks the owner to approve: writing the notes' type, which includes reading it, every write scope in
+    /// `kept`, and reading the owner's name for the account row. A sign-in replaces the one kept for the server, so
+    /// asking again for what that one writes keeps pads, notes and queued writes of a type chosen before writable.
+    /// Every credential reads the list of types, and the package adds `offline_access`.
+    static func scopes(for type: String, keeping kept: [String] = []) -> [String] {
+        var scopes = ["\(type):write"]
+        for scope in kept where scope.hasSuffix(":write") && !scopes.contains(scope) { scopes.append(scope) }
+        return scopes + [nameScope]
+    }
 
     /// Reading the owner's name, which Settings shows beside the address.
     static var nameScope: String { "profile.name:read" }
@@ -205,9 +210,9 @@ struct SystemPadSignIns: PadSignIns {
 
     var redirectAddress: String { scheme + ":/signed-in" }
 
-    func authorization(for address: URL, type: String = PadMarfaSettings.defaultType) throws -> Authorization {
-        let client = Authorization.Client(name: Self.clientName, redirect: URL(string: redirectAddress),
-                                          scopes: Self.scopes(for: type))
+    func authorization(for address: URL,
+                       scopes: [String] = Self.scopes(for: PadMarfaSettings.defaultType)) throws -> Authorization {
+        let client = Authorization.Client(name: Self.clientName, redirect: URL(string: redirectAddress), scopes: scopes)
         return try Authorization(server: address, client: client, keychain: keychain, service: service)
     }
 
@@ -224,13 +229,13 @@ struct SystemPadSignIns: PadSignIns {
         try authorization(for: address).credential()?.scopes
     }
 
-    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String] {
+    @MainActor func signInWithBrowser(to address: URL, scopes: [String]) async throws -> [String] {
         guard let window = anchor() else { throw PadNoSignInWindow() }
-        return try await authorization(for: address, type: type).signIn(presentingFrom: window).scopesLeftOut
+        return try await authorization(for: address, scopes: scopes).signIn(presentingFrom: window).scopesLeftOut
     }
 
-    func startCodeSignIn(to address: URL, type: String) async throws -> PadCodeSignIn {
-        let started = try await authorization(for: address, type: type).startDeviceSignIn()
+    func startCodeSignIn(to address: URL, scopes: [String]) async throws -> PadCodeSignIn {
+        let started = try await authorization(for: address, scopes: scopes).startDeviceSignIn()
         return PadCodeSignIn(code: started.userCode, address: started.verificationURL,
                              completeAddress: started.verificationURLComplete, expiresAt: started.expiresAt,
                              finish: { try await started.credential().scopesLeftOut })

@@ -834,8 +834,28 @@ import Testing
         #expect(PadSignInOutcome.canceled.message == nil)
     }
 
+    /// Choosing another type in Save as and signing in again replaces the kept sign-in. The new one still writes the type
+    /// the quick pad's item and open notes are kept in, so their edits aren't refused.
+    @Test func signingInForAnotherTypeKeepsWritingTheTypeItReplaces() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let address = try #require(fixture.settings.serverURL)
+        fixture.signIns.keptScopes = ["core.note:write", "profile.name:read"]
+        let id = try await fixture.createSent("kept in a note")
+        try #require(fixture.pad.marfaLink?.itemID == id)
+        await fixture.library.chooseType("core.task")
+        try #require(fixture.library.grantLacksType)
+        try await fixture.library.signInWithBrowser(to: address)
+        let scopes = try #require(fixture.signIns.keptScopes)
+        #expect(!SystemPadSignIns.lacks("core.task", in: scopes))
+        #expect(!SystemPadSignIns.lacks("core.note", in: scopes), "the sign-in no longer writes core.note: \(scopes)")
+        #expect(!fixture.library.grantLacksType)
+    }
+
     @Test func theSignInAsksToReadTheOwnersName() {
         #expect(SystemPadSignIns.scopes(for: "core.note") == ["core.note:write", "profile.name:read"])
+        #expect(SystemPadSignIns.scopes(for: "core.task", keeping: ["core.note:write", "profile.name:read", "core.task:write"])
+            == ["core.task:write", "core.note:write", "profile.name:read"])
         #expect(!SystemPadSignIns.types(in: ["core.note:write", "profile.name:read"]).contains("profile.name"))
     }
 
@@ -2519,14 +2539,14 @@ final class ScriptedSignIns: PadSignIns {
     }
     func scopes(at address: URL) throws -> [String]? { state.withLock { $0.scopes } }
 
-    /// Keeps a sign-in for `address` that writes `type`, less what the approval left out, as approving the browser's
+    /// Keeps a sign-in for `address` that holds `scopes`, less what the approval left out, as approving the browser's
     /// page does.
-    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String] {
+    @MainActor func signInWithBrowser(to address: URL, scopes: [String]) async throws -> [String] {
         let server = try Server(url: address, key: "test-key")
         return state.withLock { state in
             state.browserSignIns += 1
             state.server = server
-            state.scopes = Self.scopes(for: type).filter { !state.leftOut.contains($0) }
+            state.scopes = scopes.filter { !state.leftOut.contains($0) }
             return state.leftOut
         }
     }
@@ -2534,7 +2554,7 @@ final class ScriptedSignIns: PadSignIns {
     func name(at address: URL) async -> String? { state.withLock { $0.server == nil ? nil : $0.name } }
     func answers(at address: URL) async -> Bool { true }
 
-    func startCodeSignIn(to address: URL, type: String) async throws -> PadCodeSignIn {
+    func startCodeSignIn(to address: URL, scopes: [String]) async throws -> PadCodeSignIn {
         let leftOut = leftOut
         return PadCodeSignIn(code: "ABCD-EFGH", address: address, completeAddress: nil, expiresAt: .distantFuture,
                              finish: { leftOut })

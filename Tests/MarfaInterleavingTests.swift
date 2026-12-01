@@ -35,7 +35,6 @@ import Testing
                 Issue.record("The fixed queue-read walk failed: \(failure)\nSteps: \(named)")
                 return
             }
-            Self.recordSpentKeyLeaks(of: walk, "The fixed queue-read walk\nSteps: \(named)")
             tally.add(walk)
         }
         for seed in Self.seeds {
@@ -52,7 +51,6 @@ import Testing
                     Issue.record("Walk \(index) from seed \(seed) failed: \(failure)\nSteps: \(named)")
                     return
                 }
-                Self.recordSpentKeyLeaks(of: walk, "Walk \(index) from seed \(seed)\nSteps: \(named)")
                 seedTally.add(walk)
                 if walk.unmodeled != nil { seedTally.unmodeled += 1 }
             }
@@ -82,27 +80,6 @@ import Testing
 
     /// The walk the floor on answers during a queue read starts from: Marfa refuses an edit while a send reads the queue.
     nonisolated static let queueReadWalk: [WalkStep] = [.typeBelow, .pause, .take, .typeBelow, .pause, .queueRefused, .clear]
-
-    /// Reports the two ways a write held back for a spent key shows on marfa-swift 0.0.110 as known issues, so every
-    /// other leak and every other unsafe text still fails the walk. Both come from the same cause: the release has no
-    /// call that takes such a write out of the queue, so the copy's row keeps showing the write's text.
-    /// - Discarded text reaches Marfa: a note window opens on the row and typing there sends it as the person's own.
-    /// - A note window counts text as safe in Marfa that only the spent-key write carries: the window opens on the row
-    ///   and takes its text as its own. Nothing is lost, because the recovered draft holds the text.
-    /// Adopting the marfa-swift release whose Discard can withdraw spent-key writes closes both; then remove this.
-    static func recordSpentKeyLeaks(of walk: Walk, _ name: String) {
-        if !walk.spentKeyLeaks.isEmpty {
-            withKnownIssue("Discard can't withdraw a write held back for a spent key on marfa-swift 0.0.110") {
-                Issue.record("\(name): the discarded \(walk.spentKeyLeaks.joined(separator: ", ")) reached Marfa")
-            }
-        }
-        if !walk.spentKeyOnlyTexts.isEmpty {
-            withKnownIssue("A write held back for a spent key stays in the queue on marfa-swift 0.0.110") {
-                let words = walk.spentKeyOnlyTexts.joined(separator: ", ")
-                Issue.record("\(name): a note window counts \(words) as safe in Marfa, but only a spent-key write carries it")
-            }
-        }
-    }
 
     /// Walks that reach each way PadPad once broke a promise.
     nonisolated static let known: [[WalkStep]] = [
@@ -203,6 +180,8 @@ import Testing
         [.typeBelow, .pause, .take, .typeBelow, .pause, .block, .discard, .openNote, .typeNote, .pause, .take],
         // The person discards text Marfa held back for a spent key, and opens the note, which sends nothing.
         [.typeBelow, .pause, .take, .typeBelow, .pause, .keySpent, .discard, .openNote, .pause, .take, .clear],
+        // The same, and the person types in the note window, which sends none of the discarded text.
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .keySpent, .discard, .openNote, .typeNote, .pause, .take],
         // The person discards text Marfa refused, and opens the note offline while another device renames it.
         [.typeBelow, .pause, .take, .typeBelow, .pause, .refuse, .discard, .openNote, .rename, .take],
         [.typeBelow, .pause, .take, .typeBelow, .pause, .newDraft, .openNote, .take, .typeNote, .pause, .take],
@@ -213,21 +192,6 @@ import Testing
         defer { walk.cleanUp() }
         if let failure = try await walk.run(steps) { Issue.record("\(failure)") }
         #expect(walk.unmodeled == nil, "the fake can't model this walk: \(walk.unmodeled ?? "")")
-        Self.recordSpentKeyLeaks(of: walk, steps.map(\.rawValue).joined(separator: ", "))
-    }
-
-    /// The person discards text Marfa held back for a spent key, opens the note, whose copy still shows that text, and
-    /// types there, which sends it. Known on marfa-swift 0.0.110; adopting the release whose Discard withdraws the
-    /// write makes this pass, and the known issue then fails the test until it is removed.
-    @Test func discardedTextHeldBackForASpentKeyStaysOutOfMarfa() async throws {
-        let walk = try await Walk()
-        defer { walk.cleanUp() }
-        let steps: [WalkStep] = [.typeBelow, .pause, .take, .typeBelow, .pause, .keySpent, .discard, .openNote, .typeNote,
-                                 .pause, .take]
-        if let failure = try await walk.run(steps) { Issue.record("\(failure)") }
-        withKnownIssue("Discard can't withdraw a write held back for a spent key on marfa-swift 0.0.110") {
-            #expect(walk.spentKeyLeaks.isEmpty, "the discarded \(walk.spentKeyLeaks) reached Marfa")
-        }
     }
 }
 
@@ -542,16 +506,6 @@ final class Walk {
     private(set) var discards = 0
     /// Words the person discarded, which must never reach the server.
     private var discarded: [String] = []
-    /// The discarded words a write Marfa held back for a spent key still carried, which marfa-swift 0.0.110 can't take
-    /// out of the queue.
-    private var discardedWithSpentKey: Set<String> = []
-    /// Discarded words that reached the server through a write held back for a spent key: the one leak this release
-    /// knows, which the walk reports as a known issue. Adopting the marfa-swift release whose Discard withdraws such a
-    /// write closes it.
-    private(set) var spentKeyLeaks: [String] = []
-    /// Typed words a note window counts as safe in Marfa while only a write held back for a spent key carries them,
-    /// the second known issue of the same cause. Nothing is lost, as the recovered draft holds the text.
-    private(set) var spentKeyOnlyTexts: [String] = []
     /// The Drafts choice before Off, which On returns to.
     private var setupBeforeOff: MarfaSetup = .feed
     /// A promise broken in the middle of a step, which the next check reports.
@@ -861,11 +815,6 @@ final class Walk {
         let gone = typed.filter { word in shown.contains(word) && !kept.contains { $0.contains(word) } }
         typed.removeAll { gone.contains($0) }
         discarded += gone
-        let spent = try await fixture.queued().filter { write in
-            if case .blocked(.keySpent, _)? = write.verdict { return true }
-            return false
-        }.flatMap { write in (write.body["properties"]?.object?.members ?? []).compactMap(\.value.string) }
-        discardedWithSpentKey.formUnion(gone.filter { word in spent.contains { $0.contains(word) } })
         discards += 1
         return true
     }
@@ -1150,9 +1099,8 @@ final class Walk {
         if let lost = theirs.first(where: { word in !held.contains { $0.contains(word) } }) {
             return "the other device's \(lost) was overwritten"
         }
-        for sent in discarded where held.contains(where: { $0.contains(sent) }) {
-            guard discardedWithSpentKey.contains(sent) else { return "the discarded \(sent) reached Marfa" }
-            if !spentKeyLeaks.contains(sent) { spentKeyLeaks.append(sent) }
+        if let sent = discarded.first(where: { word in held.contains { $0.contains(word) } }) {
+            return "the discarded \(sent) reached Marfa"
         }
         // At most one open pad per Marfa note.
         var holders: [String: String] = [:]
@@ -1169,14 +1117,10 @@ final class Walk {
         where document.keepsInMarfa && document.marfaLink != nil && document.marfaHoldsText() {
             let pending = held + unsettled()
             let name = document.isQuickPad ? "the quick pad" : "a note window"
-            let spent = spentKeyTexts()
-            for word in typed where document.text.contains(word) && !pending.contains(where: { $0.contains(word) }) {
-                // A note window opened on the row of a quick pad's spent-key write takes that text as its own, and the
-                // recovered draft still holds it. Any other text, or the quick pad itself, fails.
-                guard !document.isQuickPad, spent.contains(where: { $0.contains(word) }) else {
-                    return "\(name) counts its text as safe in Marfa but \(word) is only in a write Marfa didn’t take"
-                }
-                if !spentKeyOnlyTexts.contains(word) { spentKeyOnlyTexts.append(word) }
+            if let word = typed.first(where: { word in
+                document.text.contains(word) && !pending.contains { $0.contains(word) }
+            }) {
+                return "\(name) counts its text as safe in Marfa but \(word) is only in a write Marfa didn’t take"
             }
             // Another device may have renamed the item since Marfa took the title the pad shows, whether the pad or
             // another device gave it, which leaves nothing of the person's lost.
@@ -1186,16 +1130,6 @@ final class Walk {
             }
         }
         return nil
-    }
-
-    /// The text of writes Marfa holds back because the key that sent them is spent.
-    private func spentKeyTexts() -> [String] {
-        fixture.fake.writes.filter { write in
-            if case .blocked(.keySpent, _)? = write.verdict { return true }
-            return false
-        }.flatMap { write in
-            (write.body["properties"]?.object?.members ?? []).compactMap(\.value.string)
-        }
     }
 
     /// The text of every write Marfa took, the pad's or another device's.

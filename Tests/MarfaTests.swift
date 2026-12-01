@@ -659,6 +659,27 @@ import Testing
         #expect(try await fixture.library.note(otherID)?.body == "made elsewhere")
     }
 
+    /// History lists the newest notes, which the copy picks, rather than reading every note to show a few.
+    @Test func recentNotesAreTheNewestTheCopyPicks() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        for index in 0..<(PadMarfaLibrary.recentNotesLimit + 3) {
+            _ = try await fixture.fake.copy.items.create(Draft(type: "core.note", properties: ["body": .string("note \(index)")]))
+        }
+        let all = try await fixture.library.notes()
+        let recent = try await fixture.library.notes(limit: PadMarfaLibrary.recentNotesLimit)
+        #expect(all.count == PadMarfaLibrary.recentNotesLimit + 3)
+        #expect(recent.count == PadMarfaLibrary.recentNotesLimit)
+        let oldestShown = try #require(recent.compactMap(\.updatedDate).min())
+        let left = all.filter { note in !recent.contains { $0.id == note.id } }
+        #expect(left.count == 3)
+        #expect(left.allSatisfy { ($0.updatedDate ?? .distantPast) <= oldestShown })
+        fixture.library.refreshRecentNotes()
+        try await waitUntil("History to list the recent notes") {
+            fixture.library.recentNotes.count == PadMarfaLibrary.recentNotesLimit
+        }
+    }
+
     @Test func saveAsListsOnlyTypesWithABodyFieldByLabel() {
         let types = [
             ItemType(id: "core.task", label: "Task", fields: [], titleField: "title", bodyField: nil),

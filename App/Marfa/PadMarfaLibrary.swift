@@ -764,9 +764,9 @@ final class PadMarfaLibrary {
         notesRefresh = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             guard let self else { return }
-            let notes = (try? await self.notes()) ?? []
+            let notes = (try? await self.notes(limit: Self.recentNotesLimit)) ?? []
             guard !Task.isCancelled else { return }
-            self.recentNotes = Array(notes.prefix(Self.recentNotesLimit))
+            self.recentNotes = notes
         }
     }
 
@@ -1313,9 +1313,12 @@ final class PadMarfaLibrary {
     }
 
     /// The notes: items of the notes' type in the library and the feed, newest first, whichever app made them.
-    func notes() async throws -> [Item] {
+    /// With a `limit`, only that many of the newest, which the copy picks.
+    func notes(limit: Int? = nil) async throws -> [Item] {
         guard let copy = await workingCopy() else { return [] }
-        return Self.newestFirst(try await copy.items.list(ListFilters(types: [settings.type])).rows)
+        let filters = ListFilters(types: [settings.type], limit: limit.map(UInt32.init))
+        let rows = try await copy.items.list(filters, sort: Sort(field: .updatedAt, direction: .descending)).rows
+        return Self.newestFirst(rows)
     }
 
     /// The notes that match `query`, newest first.

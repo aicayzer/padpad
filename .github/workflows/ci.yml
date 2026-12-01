@@ -155,7 +155,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ui == 'true' && github.event.pull_request.draft != true
     runs-on: xcode-27
-    timeout-minutes: 30
+    # Runs take 23 to 28 minutes on an idle runner and more on a busy one.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Verify toolchain

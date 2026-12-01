@@ -158,6 +158,7 @@ enum PadProblem: Equatable {
         }
         switch error {
         case .emptyName: return .message(PadMessage(text: "Enter a file name."))
+        case .emptyTitle: return .message(PadMessage(text: "Enter a title."))
         case .nameTooLong: return .message(PadMessage(text: "This file name is too long.", hint: "Choose a shorter name."))
         case .invalidName:
             return .message(PadMessage(text: "This file name isn’t valid.", hint: "Names can’t include “/”, “\\”, or “:”."))

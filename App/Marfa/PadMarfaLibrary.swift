@@ -41,15 +41,6 @@ enum PadMarfaProblem: Equatable {
         }
     }
 
-    /// What the scopes let PadPad do, in words: "write core.note" for `core.note:write`.
-    private static func described(_ scopes: [String]) -> String {
-        let named = scopes.map { scope in
-            guard let colon = scope.lastIndex(of: ":") else { return scope }
-            return "\(scope[scope.index(after: colon)...]) \(scope[..<colon])"
-        }
-        return named.formatted(.list(type: .and))
-    }
-
     var message: PadMessage {
         switch self {
         case .needsUpdate: PadMessage(text: "PadPad needs an update to work with this Marfa.", hint: "Your pads are kept on this Mac.")
@@ -61,8 +52,9 @@ enum PadMarfaProblem: Equatable {
                        hint: keptEverything ? "Your unsent changes were kept."
                            : "Some unsent changes couldn’t be read. The damaged copy is still on this Mac.")
         case .typeNotAllowed: PadMessage(text: "PadPad can’t keep pads as this type.", hint: "Choose another type in Settings.")
-        case .scopesLeftOut(let scopes):
-            PadMessage(text: "Marfa didn’t allow PadPad to \(Self.described(scopes)).",
+        // PadPad counts as left out only what writing the notes' type needs, so the words never name a scope.
+        case .scopesLeftOut:
+            PadMessage(text: "Marfa didn’t allow PadPad to save your pads.",
                        hint: "Sign in again and allow it to keep your pads in Marfa.")
         case .refused: PadMessage(text: "Marfa didn’t accept this pad’s last change.", hint: "Your text is still here.")
         case .unavailable: PadMessage(text: "PadPad can’t reach Marfa right now.", hint: "Your pads are kept on this Mac.")
@@ -1310,6 +1302,12 @@ final class PadMarfaLibrary {
     func fields(for type: String) async -> (title: String, body: String) {
         guard let copy, let itemType = try? await copy.catalog.itemType(type) else { return ("title", "body") }
         return (itemType.titleField ?? "title", itemType.bodyField ?? "body")
+    }
+
+    /// The label of the notes' type, as Save as shows it. Nil when the copy doesn't know the type.
+    func typeLabel() async -> String? {
+        guard let copy = await workingCopy() else { return nil }
+        return (try? await copy.catalog.itemType(settings.type))?.label
     }
 
     /// The notes: items of the notes' type in the library and the feed, newest first, whichever app made them.

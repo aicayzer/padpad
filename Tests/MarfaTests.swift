@@ -488,11 +488,11 @@ import Testing
         fixture.signIns.leftOut = ["core.note:write"]
         await #expect(throws: PadSignInOutcome.scopesLeftOut(["core.note:write"])) { try await signIn() }
         #expect(PadSignInOutcome.scopesLeftOut(["core.note:write"]).message
-            == "Marfa didn’t allow PadPad to write core.note. Sign in again and allow it to keep your pads in Marfa.")
+            == "Marfa didn’t allow PadPad to save your pads. Sign in again and allow it to keep your pads in Marfa.")
         try await waitUntil("the copy to open") { library.copy != nil }
         #expect(library.scopesLeftOut == ["core.note:write"])
         #expect(library.problem == .scopesLeftOut(["core.note:write"]))
-        #expect(fixture.pad.error?.text == "Marfa didn’t allow PadPad to write core.note.")
+        #expect(fixture.pad.error?.text == "Marfa didn’t allow PadPad to save your pads.")
         #expect(fixture.pad.error?.hint == "Sign in again and allow it to keep your pads in Marfa.")
         fixture.fake.send(Change(origin: .serverReachable, itemId: nil, edgeId: nil))
         await fixture.idle()
@@ -569,7 +569,27 @@ import Testing
         await #expect(throws: PadSignInOutcome.scopesLeftOut(["core.note:write"])) { try await signIn() }
         try await waitUntil("the copy to open") { library.copy != nil }
         #expect(library.problem == .scopesLeftOut(["core.note:write"]))
-        #expect(fixture.pad.error?.text == "Marfa didn’t allow PadPad to write core.note.")
+        #expect(fixture.pad.error?.text == "Marfa didn’t allow PadPad to save your pads.")
+    }
+
+    /// The Sign In sheet and the pads say what Marfa didn't allow in plain words, never as a scope or a type's ID,
+    /// whatever type Save as names.
+    @Test func whatMarfaDidNotAllowIsSaidInPlainWords() {
+        for scopes in [["core.note:write"], ["core.task:write"], ["acme.recipe:write", "core.*:write"]] {
+            let message = PadMarfaProblem.scopesLeftOut(scopes).message
+            #expect(message.text == "Marfa didn’t allow PadPad to save your pads.")
+            #expect(message.hint == "Sign in again and allow it to keep your pads in Marfa.")
+            let sheet = PadSignInOutcome.scopesLeftOut(scopes).message ?? ""
+            #expect(sheet == "Marfa didn’t allow PadPad to save your pads. Sign in again and allow it to keep your pads in Marfa.")
+            #expect(!sheet.contains(":") && !sheet.contains("core.") && !sheet.contains("acme."))
+        }
+    }
+
+    @Test func allNotesSaysWhatItListsForTheTypeSaveAsNames() {
+        #expect(PadAllNotesModel.subtitle(type: "core.note", label: "Note") == "Every note in your Marfa, newest first")
+        #expect(PadAllNotesModel.subtitle(type: "core.task", label: "Task") == "Every “Task” item in your Marfa, newest first")
+        #expect(PadAllNotesModel.subtitle(type: "acme.recipe", label: nil)
+            == "Every item of this type in your Marfa, newest first")
     }
 
     @Test func aContractMismatchSaysPadPadNeedsAnUpdate() {
@@ -1458,7 +1478,8 @@ import Testing
         let (window, _) = try await window(titled: "Trip", in: fixture)
         let before = fixture.fake.writes.count
         #expect(!window.commitName("  "))
-        #expect(window.error != nil)
+        // A note's name is its title in Marfa, not a file's name.
+        #expect(window.error?.text == "Enter a title.")
         #expect(window.editableName == "Trip")
         window.queueMarfaSend()
         _ = await window.marfaSending?.value

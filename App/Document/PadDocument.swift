@@ -13,6 +13,8 @@ enum PadError: Error {
     case missingFolder
     case invalidName
     case emptyName
+    /// A note's title, its name in Marfa, was left empty.
+    case emptyTitle
     case nameTooLong
     case nameExists
     case renamePermission

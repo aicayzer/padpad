@@ -605,7 +605,7 @@ extension PadDocument {
         guard namesMarfaNote else { return rename(to: draft) }
         guard !isBusy else { return false }
         guard !trimmed.isEmpty else {
-            report(PadError.emptyName, during: .rename)
+            report(PadError.emptyTitle, during: .rename)
             return false
         }
         pendingName = trimmed

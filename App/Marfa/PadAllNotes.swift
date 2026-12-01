@@ -23,6 +23,18 @@ final class PadAllNotesModel {
 
     var selectedNote: Item? { notes.first { $0.id == selection } }
 
+    /// What the list holds, in words, for the type Save as names.
+    private(set) var subtitle = PadAllNotesModel.subtitle(type: PadMarfaSettings.defaultType, label: nil)
+
+    /// "Every note in your Marfa" for notes; any other type by the label Save as shows.
+    static func subtitle(type: String, label: String?) -> String {
+        if type == PadMarfaSettings.defaultType { return "Every note in your Marfa, newest first" }
+        guard let label = label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty else {
+            return "Every item of this type in your Marfa, newest first"
+        }
+        return "Every “\(label)” item in your Marfa, newest first"
+    }
+
     func search() {
         task?.cancel()
         let query = query
@@ -31,7 +43,9 @@ final class PadAllNotesModel {
             if !query.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
             guard !Task.isCancelled else { return }
             let found = try? await library.searchNotes(query)
+            let subtitle = Self.subtitle(type: library.settings.type, label: await library.typeLabel())
             guard !Task.isCancelled, let self else { return }
+            self.subtitle = subtitle
             failed = found == nil
             notes = found ?? []
             if let selection, !notes.contains(where: { $0.id == selection }) { self.selection = nil }
@@ -51,7 +65,7 @@ struct PadAllNotesView: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("All Notes").font(.headline)
-                Text("Every note in your Marfa, newest first").foregroundStyle(.secondary)
+                Text(model.subtitle).foregroundStyle(.secondary)
             }
             TextField("Search", text: $model.query)
                 .textFieldStyle(.roundedBorder)

@@ -987,13 +987,17 @@ final class PadMarfaLibrary {
         }
     }
 
-    /// Takes the answers a read of the queue shows. A write that left the queue goes, unless it was queued during the
+    /// Takes each write as a read of the queue shows it, such as an edit the core moved onto a conflict's copy, keeping
+    /// its place and any answer that settled it. A write that left the queue goes, unless it was queued during the
     /// read or is the latest Marfa took for its item.
     private func refresh(from writes: [QueuedWrite], readSince start: Int) {
         let present = Set(writes.map(\.id))
         for write in writes {
-            if mirror[write.id] != nil {
-                if let verdict = write.verdict { record(verdict, for: write.id) }
+            if var entry = mirror[write.id] {
+                let known = entry.write.verdict
+                entry.write = write
+                if Self.isSettled(known) || write.verdict == nil { entry.write.verdict = known }
+                mirror[write.id] = entry
             } else if let verdict = write.verdict {
                 early[write.id] = verdict
             }

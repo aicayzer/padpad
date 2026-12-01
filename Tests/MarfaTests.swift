@@ -814,6 +814,39 @@ import Testing
 
     /// The reviewer's case: the server answered the pad's write with a conflict and took another device's change,
     /// but the pad hears the answers late. It follows the copy from the queue, never the other device's text.
+    /// The core moves an edit that continues a conflicted one onto the copy the conflict made (marfa#3692), which the
+    /// fake refuses to model, so the queue read stands in for it. The pad's text counts as safe on the copy once a read
+    /// shows the edit there.
+    @Test func anEditTheCoreMovedOntoAConflictsCopyCountsThere() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let copy = try await fixture.serverItem("two")
+        let id = try await fixture.createSent("one")
+        fixture.fake.verdict = { _ in nil }
+        for text in ["two", "three"] {
+            pad.text = text
+            fixture.pause.fire()
+            await fixture.idle()
+        }
+        let updates = fixture.updates(on: id)
+        try #require(updates.count == 2)
+        let (first, second) = (updates[0].id, updates[1].id)
+        fixture.reads.queueShows = { write in
+            var shown = write
+            if write.id == first { shown.verdict = .conflicted(siblingId: copy, fields: ["body"]) }
+            if write.id == second { shown.itemId = copy }
+            return shown
+        }
+        let library = fixture.library
+        let working = try #require(await library.workingCopy())
+        _ = try await library.queuedWrites(in: working)
+        let link = try #require(pad.marfaLink)
+        let fields = try #require(link.fields)
+        #expect(library.latest(on: copy, among: link.writes, fields: fields)?.body == "three")
+        #expect(library.latest(on: id, among: link.writes, fields: fields)?.body == "one")
+    }
+
     @Test func aConflictNotYetHeardIsFollowedInsteadOfAnotherDevicesText() async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }
@@ -1496,6 +1529,8 @@ final class ScriptedReads {
     var hidden: Set<String> = []
     /// Runs after the library read the copy's queue, before it acts on what it read.
     var queueAfter: (@MainActor () async throws -> Void)?
+    /// Changes each write the queue read shows, as the core would and the fake can't.
+    var queueShows: (@MainActor (QueuedWrite) -> QueuedWrite)?
     /// Runs before a pad's write is queued. Throwing stops the write.
     var writeBefore: (@MainActor (PadMarfaWrite) async throws -> Void)?
     /// Runs after a pad's write is queued, before the pad learns of it.
@@ -1509,8 +1544,9 @@ final class ScriptedReads {
     }
 
     func readQueue(of copy: WorkingCopy) async throws -> [QueuedWrite] {
-        let writes = try await copy.queue.all()
+        var writes = try await copy.queue.all()
         try await queueAfter?()
+        if let queueShows { writes = writes.map(queueShows) }
         return writes
     }
 

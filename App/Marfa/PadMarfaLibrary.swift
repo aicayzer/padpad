@@ -641,7 +641,9 @@ final class PadMarfaLibrary {
     /// After a sign-in: a sign-in that can't write the notes' type throws `scopesLeftOut` when its approval left out
     /// scopes PadPad needs, else `typeNotGranted`. It replaced the sign-in kept for the server, so on the server PadPad
     /// keeps notes on, the copy goes on with it, sending what it allows, and the pads say what Marfa didn't allow until a
-    /// later sign-in or sign-out. Anywhere else nothing uses it, so it is ended. Otherwise the address is kept and Save
+    /// later sign-in or sign-out. While Save to is This Mac on that server, the sign-in stays as long as the store holds
+    /// writes to send with it, and is ended once it holds none. For any other server nothing uses it, so it is ended.
+    /// Otherwise the address is kept and Save
     /// to becomes Marfa, which opens the copy. A `fresh` sign-in always opens the copy again, so it uses the new
     /// credential.
     private func finishSignIn(at address: URL, fresh: Bool, leftOut: [String] = []) async throws {
@@ -649,10 +651,14 @@ final class PadMarfaLibrary {
         if !leftOut.isEmpty || lacksType {
             if settings.isOn, settings.serverURL == address {
                 await restart(leftOut: leftOut.isEmpty ? ["\(settings.type):write"] : leftOut)
+            } else if settings.serverURL == address {
+                // Save to is This Mac on this server. The store may still hold writes only a sign-in can send, so the
+                // sign-in stays while it does, and the next sign-in asks for what those writes need too.
+                await closeCopy()
+                if !(await storeHoldsUnsentWrites()) { _ = try? await signIns.signOut(of: address) }
+                await restart()
             } else {
                 _ = try? await signIns.signOut(of: address)
-                // Save to is This Mac on this server, so the copy stops sending the writes it kept with that sign-in.
-                if settings.serverURL == address { await restart() }
             }
             throw leftOut.isEmpty ? PadSignInOutcome.typeNotGranted : PadSignInOutcome.scopesLeftOut(leftOut)
         }
@@ -665,6 +671,13 @@ final class PadMarfaLibrary {
             settings.saveTo = .marfa
             await switching?.value
         }
+    }
+
+    /// Whether the store holds writes the server hasn't taken. A store that can't be read counts as holding them. The
+    /// open copy must be closed first, since it writes the store.
+    private func storeHoldsUnsentWrites() async -> Bool {
+        guard let unsent = try? await files.unsent(store, settings.settledWrites) else { return true }
+        return unsent.writes > 0
     }
 
     /// Reads the owner's name again, for the account row in Settings.

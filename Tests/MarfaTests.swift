@@ -928,6 +928,31 @@ import Testing
         #expect(!fixture.library.grantLacksType)
     }
 
+    /// Save to is This Mac and the store still holds writes Marfa hasn't taken, as after turning Marfa off offline.
+    /// Signing in for another type that the approval then leaves out must not end the sign-in those writes need, and
+    /// the next sign-in still asks for the type they are of.
+    @Test func aSignInThatCantWriteTheTypeKeepsTheSignInWhileTheStoreHoldsWrites() async throws {
+        let fixture = try await MarfaFixture(setup: .off, unsent: (pads: 1, writes: 2))
+        defer { fixture.cleanUp() }
+        let library = fixture.library
+        let address = try #require(fixture.settings.serverURL)
+        fixture.signIns.keptScopes = ["core.note:write", "profile.name:read"]
+        await library.keptWritesDrained()
+        await library.chooseType("core.task")
+        fixture.signIns.leftOut = ["core.task:write"]
+        await #expect(throws: PadSignInOutcome.scopesLeftOut(["core.task:write"])) {
+            try await library.signInWithBrowser(to: address)
+        }
+        #expect(fixture.signIns.signOuts == 0, "ended the sign-in while the store holds unsent writes")
+        #expect(library.isSignedIn, "signed out with unsent writes in the store")
+        #expect(fixture.settings.saveTo == .thisMac)
+        fixture.signIns.leftOut = []
+        try await library.signInWithBrowser(to: address)
+        let scopes = try #require(fixture.signIns.keptScopes)
+        #expect(!SystemPadSignIns.lacks("core.task", in: scopes))
+        #expect(!SystemPadSignIns.lacks("core.note", in: scopes), "the next sign-in lost core.note: \(scopes)")
+    }
+
     @Test func theSignInAsksToReadTheOwnersName() {
         #expect(SystemPadSignIns.scopes(for: "core.note") == ["core.note:write", "profile.name:read"])
         #expect(SystemPadSignIns.scopes(for: "core.task", keeping: ["core.note:write", "profile.name:read", "core.task:write"])

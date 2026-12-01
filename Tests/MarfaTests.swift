@@ -2556,68 +2556,19 @@ final class ScriptedReads {
     var writeBefore: (@MainActor (PadMarfaWrite) async throws -> Void)?
     /// Runs after a pad's write is queued, before the pad learns of it.
     var writeAfter: (@MainActor (QueuedWrite) async throws -> Void)?
-    /// The fake whose rows the reads correct.
-    var fake: FakeCopy?
-    /// The writes taken out of the queue by a withdraw, the fake's own and those it can't withdraw.
-    var withdrawn: Set<String> = []
 
     func read(_ id: String, in copy: WorkingCopy) async throws -> Item? {
         try await before?(id)
-        let row = hidden.contains(id) ? nil : try await self.row(id, in: copy)
+        let row = hidden.contains(id) ? nil : try await copy.items.get(id)
         try await after?(id)
         return row
     }
 
-    /// The item as the real copy holds it. The core lays over an item only the writes still in its queue that wait:
-    /// unanswered, blocked or dead (`laying.rs`, `lay_waiting_writes_over`). The fake also lays a conflicted write, and
-    /// a dead write it can't withdraw, so an item such a write touched is laid again from its writes without them. An
-    /// item no write in the fake made is left as the fake holds it.
-    func row(_ id: String, in copy: WorkingCopy) async throws -> Item? {
-        guard var row = try await copy.items.get(id) else { return nil }
-        guard let fake else { return row }
-        let writes = fake.writes.filter { $0.itemId == id }
-        let laidByFakeOnly = { (write: QueuedWrite) -> Bool in
-            if case .conflicted? = write.verdict { return true }
-            return self.withdrawn.contains(write.id)
-        }
-        guard writes.contains(where: laidByFakeOnly), writes.contains(where: { $0.kind == .createItem }) else { return row }
-        // A create withdrawn before the server took it leaves no item.
-        if writes.contains(where: { $0.kind == .createItem && laidByFakeOnly($0) }) { return nil }
-        var properties = JSONObject()
-        for write in writes where !laidByFakeOnly(write) {
-            if case .refused? = write.verdict { continue }
-            switch write.kind {
-            case .createItem, .updateItem:
-                for name in write.body["clear_properties"]?.array ?? [] {
-                    if let name = name.string { properties[name] = nil }
-                }
-                for member in write.body["properties"]?.object?.members ?? [] { properties[member.key] = member.value }
-            default: break
-            }
-        }
-        row.properties = properties
-        row.title = properties["title"]?.string
-        row.body = properties["body"]?.string
-        return row
-    }
-
     func readQueue(of copy: WorkingCopy) async throws -> [QueuedWrite] {
-        var writes = try await copy.queue.all().filter { !withdrawn.contains($0.id) }
+        var writes = try await copy.queue.all()
         try await queueAfter?()
         if let queueShows { writes = writes.map(queueShows) }
         return writes
-    }
-
-    /// Withdraws as the core does: a dead write too, which the fake keeps (`model.rs`, `withdrawable`). Such a write
-    /// stays in the fake's queue, so the reads leave it out from now on.
-    func withdraw(_ id: String, in copy: WorkingCopy) async throws -> [String] {
-        var taken = try await copy.queue.withdraw(id)
-        if taken.isEmpty, case .dead? = fake?.writes.first(where: { $0.id == id })?.verdict, !withdrawn.contains(id) {
-            taken = [id]
-            fake?.send(Change(origin: .refreshed(.withdrawn), itemId: nil, edgeId: nil))
-        }
-        withdrawn.formUnion(taken)
-        return taken
     }
 
     func queue(_ write: PadMarfaWrite, in copy: WorkingCopy) async throws -> QueuedWrite {
@@ -2775,13 +2726,8 @@ struct MarfaFixture {
         store.unsent = unsent
         store.setAside = setAside
         let reads = reads
-        reads.fake = fake
-        if let previous { reads.withdrawn = previous.reads.withdrawn }
         if reopens {
-            store.queue = {
-                let withdrawn = await reads.withdrawn
-                return try await fake.copy.queue.all().filter { !withdrawn.contains($0.id) }
-            }
+            store.queue = { try await fake.copy.queue.all() }
         }
         let failures = Mutex(openFailures)
         let hydrationFailures = Mutex(hydrateFailures)
@@ -2820,8 +2766,6 @@ struct MarfaFixture {
                                       }
                                   },
                                   reader: { copy, id in try await reads.read(id, in: copy) },
-                                  rowReader: { copy, id in try await reads.row(id, in: copy) },
-                                  withdrawer: { copy, id in try await reads.withdraw(id, in: copy) },
                                   closer: { copy in if !reopens { await copy.close() } },
                                   queueReader: { copy in try await reads.readQueue(of: copy) },
                                   writer: { copy, write in try await reads.queue(write, in: copy) },
@@ -2951,9 +2895,8 @@ struct MarfaFixture {
     }
 
     /// The writes the copy's queue still holds.
-    /// The writes the copy's queue holds, without those a withdraw took that the fake keeps.
     func queued() async throws -> [QueuedWrite] {
-        try await fake.copy.queue.all().filter { !reads.withdrawn.contains($0.id) }
+        try await fake.copy.queue.all()
     }
 
     func cleanUp() {

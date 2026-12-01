@@ -263,8 +263,6 @@ final class PadMarfaLibrary {
     typealias Drainer = @Sendable (_ copy: WorkingCopy) async -> DrainReport?
     /// Reads one item from the copy.
     typealias Reader = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> Item?
-    /// Takes a blocked or dead write out of the queue, and returns the writes it took.
-    typealias Withdrawer = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> [String]
     /// Closes the copy. Tests keep the fake open, so it can be opened again.
     typealias Closer = @Sendable (_ copy: WorkingCopy) async -> Void
     /// Reads every write the copy's queue holds.
@@ -370,9 +368,6 @@ final class PadMarfaLibrary {
     @ObservationIgnored private let hydrator: Hydrator
     @ObservationIgnored private let drainer: Drainer
     @ObservationIgnored private let reader: Reader
-    /// Reads an item for a note window or a recovery, which no send waits on.
-    @ObservationIgnored private let rowReader: Reader
-    @ObservationIgnored private let withdrawer: Withdrawer
     @ObservationIgnored private let closer: Closer
     @ObservationIgnored private let queueReader: QueueReader
     @ObservationIgnored private let writer: Writer
@@ -434,8 +429,6 @@ final class PadMarfaLibrary {
          },
          drainer: @escaping Drainer = { try? await $0.queue.drain() },
          reader: @escaping Reader = { try await $0.items.get($1) },
-         rowReader: @escaping Reader = { try await $0.items.get($1) },
-         withdrawer: @escaping Withdrawer = { try await $0.queue.withdraw($1) },
          closer: @escaping Closer = { await $0.close() },
          queueReader: @escaping QueueReader = { try await $0.queue.all() },
          writer: @escaping Writer = { copy, write in
@@ -454,8 +447,6 @@ final class PadMarfaLibrary {
         self.hydrator = hydrator
         self.drainer = drainer
         self.reader = reader
-        self.rowReader = rowReader
-        self.withdrawer = withdrawer
         self.closer = closer
         self.queueReader = queueReader
         self.writer = writer
@@ -979,7 +970,7 @@ final class PadMarfaLibrary {
             case nil, .blocked(.credentialRefused, _)?:
                 break
             case .blocked?, .dead?:
-                if let taken = try? await withdrawer(copy, write.id), !taken.isEmpty { recoversAgain = true }
+                if let taken = try? await copy.queue.withdraw(write.id), !taken.isEmpty { recoversAgain = true }
             default:
                 forget.append(write.id)
             }
@@ -1004,7 +995,7 @@ final class PadMarfaLibrary {
         }
         let itemID = group.first?.itemId
         var row: Item?
-        if let itemID { row = try? await rowReader(copy, itemID) }
+        if let itemID { row = try? await copy.items.get(itemID) }
         let itemType = try? await copy.catalog.itemType(type ?? row?.type ?? settings.type)
         let titleField = itemType?.titleField ?? "title"
         let bodyField = itemType?.bodyField ?? "body"
@@ -1042,7 +1033,7 @@ final class PadMarfaLibrary {
         let start = generation
         guard let copy = await workingCopy() else { return nil }
         let fields = await fields(for: settings.type)
-        guard let row = try? await rowReader(copy, id), row.type == settings.type,
+        guard let row = try? await copy.items.get(id), row.type == settings.type,
               let writes = try? await queuedWrites(in: copy),
               self.copy === copy, generation == start else { return nil }
         let others = others()

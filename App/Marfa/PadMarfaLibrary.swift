@@ -239,6 +239,19 @@ struct PadMarfaOpening {
     /// The fields that are safe as the row shows them: those neither one of `writes` nor a settled write that may still
     /// reach Marfa sets last.
     let rowFields: PadMarfaFields
+    /// Whether a settled write that may still reach Marfa sets the text last, so the window shows it as unsaved.
+    let bodyUnsent: Bool
+}
+
+/// What opening a note found, as `PadMarfaLibrary.open(note:sparing:)` reads it.
+enum PadMarfaOpen {
+    case note(PadMarfaOpening)
+    /// A write to the note that Marfa didn't take, whose text was discarded or is kept elsewhere, stays in the queue
+    /// until a look through it withdraws it, which needs the server.
+    case withdrawing
+    /// A write to the note that Marfa didn't take carries text that only a draft shows, or that a look through the
+    /// queue is about to show in one.
+    case changeNotTaken
 }
 
 /// A write a pad queues in the copy.
@@ -889,7 +902,7 @@ final class PadMarfaLibrary {
             switch write.verdict {
             case .blocked(.credentialRefused, _)?:
                 continue
-            case .blocked?:
+            case .blocked?, .dead?:
                 stuck.insert(write.id)
             case nil:
                 let behind = write.follows.map { stuck.contains($0) && unanswered.contains($0) } ?? false
@@ -1026,18 +1039,39 @@ final class PadMarfaLibrary {
     /// or held until a sign-in, not settled, and not among `others()`, the writes other pads and recovered drafts hold.
     /// `others` is asked after the last read, so a write a pad or draft took on during the reads stays theirs. A field
     /// the latest of those writes carries is safe while that write is. A field a settled write that may still reach
-    /// Marfa sets last isn't safe until the window sends it. Any other field is safe as the row shows it. Nil
-    /// when the note isn't of the notes' type, or the copy or its queue can't be read, or the copy changed during the
-    /// read.
-    func open(note id: String, sparing others: () -> Set<String>) async -> PadMarfaOpening? {
+    /// Marfa sets last isn't safe until the window sends it. Any other field is safe as the row shows it. While a write
+    /// to the note that Marfa didn't take and never sends is in the queue, the row shows its text, which is a draft's,
+    /// was discarded, or is kept elsewhere, so the note doesn't open: not until a look through the queue withdraws it.
+    /// Nil when the note isn't of the notes' type, or the copy or its queue can't be read, or the copy changed during
+    /// the read.
+    func open(note id: String, sparing others: () -> Set<String>) async -> PadMarfaOpen? {
         let start = generation
         guard let copy = await workingCopy() else { return nil }
         let fields = await fields(for: settings.type)
         guard let row = try? await copy.items.get(id), row.type == settings.type,
-              let writes = try? await queuedWrites(in: copy),
+              let read = try? await queuedWrites(in: copy),
               self.copy === copy, generation == start else { return nil }
         let others = others()
         let settled = settings.settledWrites
+        // An answer heard during the read is newer than the read.
+        let writes = read.map { write in
+            var known = write
+            known.verdict = mirror[write.id]?.write.verdict ?? early[write.id] ?? write.verdict
+            return known
+        }
+        let stuck = stuck(writes)
+        let notTaken = writes.filter { write in
+            guard write.itemId == id else { return false }
+            switch write.verdict {
+            case .blocked(.credentialRefused, _)?: return false
+            case .blocked?, .dead?: return true
+            default: return stuck.contains(write.id)
+            }
+        }
+        if !notTaken.isEmpty {
+            recoverSoon()
+            return notTaken.allSatisfy { settled.contains($0.id) } ? .withdrawing : .changeNotTaken
+        }
         let shown = writes.filter { write in
             guard write.itemId == id else { return false }
             switch write.verdict {
@@ -1070,18 +1104,13 @@ final class PadMarfaLibrary {
         }
         // A settled write that may still reach Marfa counts for no pad, so a field it sets last isn't safe until the
         // window sends it.
-        let uncounted = Set(shown.filter { write in
-            guard settled.contains(write.id) else { return false }
-            switch write.verdict {
-            case nil, .blocked(.credentialRefused, _)?: return true
-            default: return false
-            }
-        }.map(\.id))
+        let uncounted = Set(shown.filter { settled.contains($0.id) }.map(\.id))
         let rowHolds = { (last: String?) in last.map { !adoptedIDs.contains($0) && !uncounted.contains($0) } ?? true }
         var rowFields = PadMarfaFields()
         if rowHolds(lastTitle) { rowFields.title = row.title ?? "" }
         if rowHolds(lastBody) { rowFields.body = row.body ?? "" }
-        return PadMarfaOpening(row: row, fields: fields, writes: adopted, rowFields: rowFields)
+        return .note(PadMarfaOpening(row: row, fields: fields, writes: adopted, rowFields: rowFields,
+                                     bodyUnsent: lastBody.map(uncounted.contains) ?? false))
     }
 
     /// The item as the copy holds it.

@@ -58,6 +58,17 @@ struct PadAlert: Equatable {
                  action: .openSettings, informs: true)
     }
 
+    /// A note doesn't open while it would show the text of a change Marfa didn't take: a change already saved
+    /// elsewhere or discarded, which leaves PadPad once Marfa answers.
+    static let noteBeingWithdrawn = PadAlert(
+        title: "This note can’t open yet",
+        message: "PadPad is removing a change to it that Marfa didn’t take. Try again when PadPad can reach Marfa.")
+
+    /// A note doesn't open while a draft shows a change to it that Marfa didn't take.
+    static let noteChangeInDraft = PadAlert(
+        title: "This note can’t open yet",
+        message: "A change to it that Marfa didn’t take is open in a draft. Save or discard that draft, then try again.")
+
     /// Asks before signing out loses changes Marfa hasn't taken yet.
     static func signOutUnsent(pads: Int) -> PadAlert {
         let changes = pads == 1 ? "Changes to 1 pad haven’t" : "Changes to \(pads) pads haven’t"

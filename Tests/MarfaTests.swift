@@ -1153,9 +1153,9 @@ import Testing
         #expect(fixture.workspace.documents.contains { $0.marfaNoteID == id })
     }
 
-    /// A draft can take on a note's writes while a window reads the note. The window then leaves those writes to the
-    /// draft, so no write has two holders.
-    @Test func aNoteWindowLeavesWritesADraftTookOnWhileTheNoteWasRead() async throws {
+    /// A draft can take on a note's writes while a window reads the note, because Marfa didn't take them. The note then
+    /// doesn't open, so no write has two holders and no window shows their text as Marfa's.
+    @Test func aNoteDoesNotOpenOnWritesADraftTookOnWhileTheNoteWasRead() async throws {
         let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         // The draft can't be kept on disk, so its writes stay in the queue, held by the draft.
@@ -1180,13 +1180,14 @@ import Testing
         let draft = try #require(fixture.recovered.first)
         let held = try #require(draft.recoveredDraft?.writes)
         try #require(Set(held) == [made.id, edit.id])
-        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
-        #expect(window.marfaLink?.writes.isDisjoint(with: held) == true)
+        #expect(!fixture.workspace.documents.contains { $0.marfaNoteID == id })
+        #expect(fixture.alerts.last == .noteChangeInDraft)
     }
 
-    /// A window that opened on a note while its copy showed a write Marfa held back shows the note as Marfa holds it
-    /// once that write is withdrawn, while the window has nothing unsent.
-    @Test func aWindowShowsTheNoteAgainOnceAWriteItShowedIsWithdrawn() async throws {
+    /// A note whose copy shows a write Marfa held back, which a draft holds only in memory, doesn't open: its window
+    /// would show that text as the note's, and Marfa never took it. Once the person discards the draft and the write is
+    /// withdrawn, the note opens as Marfa holds it, saved.
+    @Test func aNoteDoesNotOpenWhileADraftHoldsAWriteMarfaHeldBack() async throws {
         let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let id = try await fixture.serverItem("text")
@@ -1201,20 +1202,75 @@ import Testing
         await fixture.library.recoveriesFinished()
         let draft = try #require(fixture.recovered.first)
         try #require(!draft.recoveredDraftOnDisk)
+        try #require(try await fixture.fake.copy.items.get(id)?.body == "text\nheld back")
 
         await fixture.workspace.openNote(id)
-        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
-        try #require(window.text == "text\nheld back")
+        #expect(!fixture.workspace.documents.contains { $0.marfaNoteID == id },
+                "a window showed held-back text as the note's")
+        #expect(fixture.alerts.last == .noteChangeInDraft)
 
         draft.resolveUnsavedChanges = { .discard }
         await draft.closeFileWindow()
         await fixture.library.recoveriesFinished()
         try #require(try await fixture.queued().contains { $0.id == held.id } == false)
-        try #require(try await fixture.fake.copy.items.get(id)?.body == "text")
-        try await waitUntil("the window to show the note as Marfa holds it") { window.text == "text" }
-        _ = await window.marfaSending?.value
+        await fixture.workspace.openNote(id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        #expect(window.text == "text")
         #expect(window.marfaHoldsText())
         #expect(!window.isDirty)
+    }
+
+    /// The person discards text Marfa refused for a spent key. Until the look through the queue withdraws that write,
+    /// which needs the server, the copy's row still shows the discarded text, so the note doesn't open. Once it is
+    /// withdrawn, the note opens without it, and nothing the window sends carries it.
+    @Test func discardedTextNeverReachesMarfaThroughANoteWindow() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("kept")
+        fixture.fake.verdict = { $0.kind == .updateItem ? .blocked(reason: .keySpent) : .accepted }
+        pad.text = "kept\nsecret"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        try await fixture.drain()
+        try await waitUntil("the pad to stop sending") { pad.marfaLink?.refused == true }
+        await fixture.library.recoveriesFinished()
+        let spent = try #require(fixture.updates(on: id).last)
+        fixture.fake.verdict = { _ in nil }
+        // The person opens the note after Discard settled the write and before the look withdraws it.
+        var tried = false
+        var openedEarly: PadDocument?
+        fixture.reads.queueAfter = { [fixture] in
+            guard fixture.settings.settledWrites.contains(spent.id), !tried else { return }
+            tried = true
+            fixture.reads.queueAfter = nil
+            await fixture.workspace.openNote(id)
+            openedEarly = fixture.workspace.documents.first { $0.marfaNoteID == id }
+        }
+        pad.resolveUnsavedChanges = { .discard }
+        pad.newFile()
+        try await waitUntil("the new draft to start") { !pad.isBusy }
+        try await waitUntil("the person to try the note") { tried }
+        #expect(openedEarly == nil, "the note opened on discarded text")
+        #expect(fixture.alerts.last == .noteBeingWithdrawn)
+        await fixture.library.recoveriesFinished()
+        try #require(try await fixture.queued().contains { $0.id == spent.id } == false)
+
+        await fixture.workspace.openNote(id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        #expect(window.text == "kept")
+        let pause = ManualPause()
+        window.marfaPause = pause
+        window.text += "\nmine"
+        pause.fire()
+        _ = await window.marfaSending?.value
+        fixture.fake.verdict = { _ in .accepted }
+        try await fixture.drain()
+        for write in fixture.fake.writes where write.verdict == .accepted {
+            let body = write.body["properties"]?.object?["body"]?.string ?? ""
+            #expect(!body.contains("secret"), "Marfa took discarded text in \(write.id): \(body)")
+        }
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "kept\nmine")
     }
 
     /// A closed window links to no note again, even if its link changes after it closed.

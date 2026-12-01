@@ -220,7 +220,18 @@ final class PadWorkspace {
                 held.formUnion(document.recoveredDraft?.writes ?? [])
             }
         }
-        guard let opening = await marfa.open(note: id, sparing: others), canOpenNotes else { return }
+        guard let found = await marfa.open(note: id, sparing: others), canOpenNotes else { return }
+        let opening: PadMarfaOpening
+        switch found {
+        case .note(let found):
+            opening = found
+        case .withdrawing:
+            showNoteNotReady(.noteBeingWithdrawn)
+            return
+        case .changeNotTaken:
+            showNoteNotReady(.noteChangeInDraft)
+            return
+        }
         // A pad may have linked to the note while the copy was read.
         if let linked = noteLinks.pad(linkedTo: id) {
             linked.showCurrent()
@@ -243,6 +254,11 @@ final class PadWorkspace {
     }
 
     private var canOpenNotes: Bool { marfa.settings.isOn && !isTransitioning && !isTerminating }
+
+    private func showNoteNotReady(_ alert: PadAlert) {
+        let present = presentAlert ?? (presentsWindows ? PadAlert.presentSystem : nil)
+        present?(alert, nil) { _ in }
+    }
 
     /// Shows All Notes, the list of every note in Marfa. Only while Save to is Marfa.
     func showAllNotes() {

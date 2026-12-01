@@ -964,7 +964,8 @@ extension PadDocument {
         replaceDraft(format: .md, text: body)
         marfaPause.cancel()
         marfa?.hold(opening.rowFields, on: row.id)
-        savedText = body
+        // Text that isn't safe and that no write of the window's own carries shows as unsaved until the window sends it.
+        savedText = opening.bodyUnsent ? "" : body
     }
 
     static let deletedElsewhere = PadMessage(text: "This pad was deleted in Marfa.", hint: "To keep it, save it again.")

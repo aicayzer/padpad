@@ -153,9 +153,16 @@ enum PadHistory {
                                                timeZone: calendar.timeZone))
     }
 
+    /// A time as History shows it, in the reader's format, as wide as the widest time that format gives: a shorter one
+    /// starts with figure spaces, each as wide as a digit, so the names after the times line up.
     static func time(of date: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar,
-                                        timeZone: calendar.timeZone))
+        let style = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar,
+                                     timeZone: calendar.timeZone)
+        let text = date.formatted(style)
+        let widest = [10, 22].compactMap { hour in
+            calendar.date(bySettingHour: hour, minute: 22, second: 0, of: date)?.formatted(style).count
+        }.max() ?? text.count
+        return String(repeating: "\u{2007}", count: max(0, widest - text.count)) + text
     }
 }
 

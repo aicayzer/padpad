@@ -159,6 +159,20 @@ import Testing
         #expect(PadHistory.time(of: noon, calendar: calendar, locale: locale).contains("1:05"))
     }
 
+    /// Every time in History takes the width of the widest the reader's format gives, so the names after them line up:
+    /// a time with fewer digits starts with figure spaces, each as wide as a digit.
+    @Test(arguments: ["en_GB", "en_US", "de_DE"])
+    func timesTakeTheSameWidthSoNamesLineUp(_ identifier: String) {
+        let locale = Locale(identifier: identifier)
+        func at(_ hour: Int, _ minute: Int) -> String {
+            PadHistory.time(of: calendar.date(from: DateComponents(year: 2026, month: 5, day: 4, hour: hour, minute: minute))!,
+                            calendar: calendar, locale: locale)
+        }
+        let times = [at(8, 53), at(19, 56), at(0, 5), at(12, 0), at(23, 39), at(9, 1)]
+        #expect(Set(times.map(\.count)).count == 1, "\(times)")
+        #expect(times.allSatisfy { $0.trimmingCharacters(in: .whitespaces) == $0.trimmingCharacters(in: ["\u{2007}"]) })
+    }
+
     // MARK: The quick pad and its history
 
     @Test func savingTheQuickPadRecordsItAndTicksItInTheMenu() throws {

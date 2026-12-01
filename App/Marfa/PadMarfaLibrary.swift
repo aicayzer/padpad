@@ -523,7 +523,7 @@ final class PadMarfaLibrary {
         guard let address = settings.serverURL else { throw PadSignInOutcome.notMarfa }
         let leftOut: [String]
         do {
-            leftOut = try await signIns.signInWithBrowser(to: address, type: settings.type)
+            leftOut = Self.needed(in: try await signIns.signInWithBrowser(to: address, type: settings.type), for: settings.type)
         } catch {
             throw PadSignInOutcome(error)
         }
@@ -540,17 +540,24 @@ final class PadMarfaLibrary {
         } catch {
             throw PadSignInOutcome(error)
         }
+        let type = settings.type
         return PadCodeSignIn(code: started.code, address: started.address, completeAddress: started.completeAddress,
                              expiresAt: started.expiresAt, finish: { [weak self] in
                                  let leftOut: [String]
                                  do {
-                                     leftOut = try await started.finish()
+                                     leftOut = Self.needed(in: try await started.finish(), for: type)
                                  } catch {
                                      throw PadSignInOutcome(error)
                                  }
                                  await self?.restart(leftOut: leftOut)
                                  return leftOut
                              })
+    }
+
+    /// The scopes among those an approval left out that PadPad needs. The package adds `offline_access` to every
+    /// request, and PadPad writes without it.
+    private nonisolated static func needed(in leftOut: [String], for type: String) -> [String] {
+        leftOut.filter { !SystemPadSignIns.lacks(type, in: [$0]) }
     }
 
     /// Opens the copy again with the sign-in kept now. The queue stays in the store. After a sign-in, `leftOut` is

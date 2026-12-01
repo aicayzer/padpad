@@ -482,6 +482,27 @@ import Testing
         #expect(library.problem == nil)
     }
 
+    /// The package adds `offline_access` to every request; PadPad can write without it, so it says nothing of it.
+    @Test(arguments: [false, true])
+    func aSignInLackingOnlyScopesPadPadDoesNotNeedSaysNothing(_ withCode: Bool) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let library = fixture.library
+        func signIn() async throws {
+            if withCode { _ = try await library.startCodeSignIn().finish() } else { try await library.signInWithBrowser() }
+            try await waitUntil("the copy to open") { library.copy != nil }
+        }
+        fixture.signIns.leftOut = ["offline_access"]
+        try await signIn()
+        #expect(library.scopesLeftOut.isEmpty)
+        #expect(library.problem == nil)
+        #expect(fixture.pad.error == nil)
+        fixture.signIns.leftOut = ["offline_access", "core.note:write"]
+        try await signIn()
+        #expect(library.problem == .scopesLeftOut(["core.note:write"]))
+        #expect(fixture.pad.error?.text == "Marfa didn’t allow PadPad to write core.note.")
+    }
+
     @Test func aContractMismatchSaysPadPadNeedsAnUpdate() {
         #expect(PadMarfaProblem(MarfaError.contractMismatch(served: "1", expected: 0, status: 412, writeSent: false,
                                                             message: "", server: nil)) == .needsUpdate)

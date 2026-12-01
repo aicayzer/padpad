@@ -13,7 +13,6 @@ struct SettingsView: View {
     @FocusState private var editingDimension: String?
     @State private var signingIn = false
     @State private var editingProperties = false
-    @State private var noteTypes: [ItemType] = []
     @State private var tagsText = ""
     @FocusState private var editingTags: Bool
 
@@ -329,7 +328,6 @@ struct SettingsView: View {
                             .accessibilityIdentifier("editMarfaProperties")
                     }
                 }
-                .task(id: marfa.server) { noteTypes = await workspace.marfa.noteTypes() }
             }
         }
         .formStyle(.grouped)
@@ -371,7 +369,7 @@ struct SettingsView: View {
     /// The types a note can be saved as, with the chosen one even before the copy lists it.
     private var typeChoices: [(id: String, title: String)] {
         let current = workspace.marfa.settings.type
-        var choices = noteTypes.map { (id: $0.id, title: $0.label ?? $0.id) }
+        var choices = workspace.marfa.noteTypeChoices.map { (id: $0.id, title: $0.label ?? $0.id) }
         if !choices.contains(where: { $0.id == current }) {
             choices.insert((id: current, title: current == PadMarfaSettings.defaultType ? "Note" : current), at: 0)
         }

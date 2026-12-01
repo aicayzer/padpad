@@ -770,6 +770,10 @@ struct MarkdownBridgeTests {
         try await waitUntil("the Markdown editor to be ready") { document.markdownEditor?.isReady == true }
         let editor = try #require(document.markdownEditor)
         try await ready(editor)
+        // Dismissing the feedback gives the editor focus only in the key window, and activation is asynchronous.
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        try await waitUntil("the window to become key") { window.isKeyWindow }
         editor.onFeedback(PadMarkdownEditorFeedback(code: "preservation", source: .edit), document.documentID)
         let content = try #require(window.contentView)
         // SwiftUI redraws the newly published feedback on the next run-loop turn.

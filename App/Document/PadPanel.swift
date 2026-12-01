@@ -278,6 +278,7 @@ struct PadView: View {
     @State private var renamedDocument: UUID?
     @FocusState private var editing: Bool
     @State private var shareAnchor = PadShareAnchor()
+    @State private var showingHistory = false
     @State private var shortcut = KeyboardShortcuts.getShortcut(for: .pad)
 
     // The editor sits inside seven points of window padding on each side.
@@ -386,17 +387,8 @@ struct PadView: View {
                         }
                         .background(PadShareAnchorView(anchor: shareAnchor).allowsHitTesting(false))
                         .disabled(!files.canShare)
-                        if files.isQuickPad, let workspace = files.workspace {
-                            if workspace.marfa.settings.isOn {
-                                PadHistoryMenu(items: workspace.historyItems(for: files), openTitle: "All Notes…",
-                                               openShortcut: files.editingShortcuts.shortcut(for: .allNotes)?.toSwiftUI) {
-                                    workspace.showAllNotes()
-                                }
-                            } else {
-                                PadHistoryMenu(items: workspace.historyItems(for: files), openTitle: "Open…") {
-                                    Task { await files.openPicker(startingAt: files.folder) }
-                                }
-                            }
+                        if files.isQuickPad, files.workspace != nil {
+                            PadHistoryButton(isShown: $showingHistory)
                         }
                     }
                     .fixedSize()
@@ -496,6 +488,35 @@ struct PadView: View {
         }
     }
 
+    /// The History list over the editor, with a clear layer under it that closes it on a click anywhere else.
+    @ViewBuilder private var historyList: some View {
+        if showingHistory, files.isQuickPad, let workspace = files.workspace {
+            GeometryReader { geometry in
+                let frame = PadHistory.listFrame(in: geometry.size, toolbar: 38)
+                let close = { showingHistory = false }
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: close)
+                        .accessibilityHidden(true)
+                    Group {
+                        if workspace.marfa.settings.isOn {
+                            PadHistoryList(items: workspace.historyItems(for: files), openTitle: "All Notes…",
+                                           openShortcut: files.editingShortcuts.shortcut(for: .allNotes)?.description,
+                                           maxHeight: frame.height, open: { workspace.showAllNotes() }, close: close)
+                        } else {
+                            PadHistoryList(items: workspace.historyItems(for: files), openTitle: "Open…",
+                                           maxHeight: frame.height,
+                                           open: { Task { await files.openPicker(startingAt: files.folder) } }, close: close)
+                        }
+                    }
+                    .frame(width: frame.width)
+                    .offset(x: frame.minX, y: frame.minY)
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var message: some View {
         if let error = files.error {
             PadMessageView(message: error, identifier: "documentError", dismiss: { files.dismissMessage() })
@@ -513,6 +534,7 @@ struct PadView: View {
 
     private var editorContent: some View {
         editorLayout
+        .overlay(alignment: .topLeading) { historyList }
         .glassEffect(.regular, in: .rect(cornerRadius: 15))
         .ignoresSafeArea()
         .tint(settings.accentColor)

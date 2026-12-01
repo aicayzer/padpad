@@ -153,9 +153,14 @@ enum PadHistory {
                                                timeZone: calendar.timeZone))
     }
 
-    static func time(of date: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar,
-                                        timeZone: calendar.timeZone))
+    /// Where the History list sits in a window of `size` whose toolbar is `toolbar` points tall: the right-hand part,
+    /// from 60 to 95 percent of the width, from just below the toolbar to at most 80 percent of the height. It never
+    /// reaches past the window's right edge.
+    static func listFrame(in size: CGSize, toolbar: CGFloat) -> CGRect {
+        let left = (size.width * 0.6).rounded()
+        let right = min(size.width, (size.width * 0.95).rounded())
+        let top = toolbar + 2
+        return CGRect(x: left, y: top, width: max(0, right - left), height: max(0, size.height * 0.8 - top))
     }
 }
 

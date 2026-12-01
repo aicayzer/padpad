@@ -1374,7 +1374,7 @@ final class ScriptedSignIns: PadSignIns {
 }
 
 /// What the library did to the store, in order: "unsent", "set aside", "open", "open failed", "hydrate",
-/// "hydrate failed", "release", "drain".
+/// "hydrate failed", "drain".
 final class EventLog: Sendable {
     private let events = Mutex<[String]>([])
 
@@ -1550,8 +1550,7 @@ struct MarfaFixture {
     var pad: PadDocument { workspace.quickPad }
 
     /// `unsent` is what the store holds before the library starts, `openFailures` what the first opens throw and
-    /// `hydrateFailures` what the first hydrations throw. Each hydration says it filled the copy from `instance`, and
-    /// `recordedInstance` is the one PadPad recorded before. `before` runs on the fake before the library starts.
+    /// `hydrateFailures` what the first hydrations throw. `before` runs on the fake before the library starts.
     /// Unless `hydrates` is false, it waits for the copy to hydrate when Marfa is on.
     ///
     /// `relaunching` starts PadPad again over an earlier fixture's copy and settings, as after quitting: a new
@@ -1562,8 +1561,7 @@ struct MarfaFixture {
     init(destination: PadMarfaDestination, type: String = PadMarfaSettings.defaultType, signedIn: Bool = true,
          failLookup: Bool = false, unsent: (pads: Int, writes: Int) = (0, 0), openFailures: [any Error] = [],
          setAside: Bool = true,
-         hydrateFailures: [any Error] = [], instance: String? = "instance-1", recordedInstance: String? = nil,
-         instanceChanged: Bool = false, drain: FixtureDrain = .logged, reopens: Bool = false,
+         hydrateFailures: [any Error] = [], drain: FixtureDrain = .logged, reopens: Bool = false,
          relaunching previous: MarfaFixture? = nil,
          before: (@MainActor (FakeCopy) async throws -> Void)? = nil, hydrates: Bool = true) async throws {
         let fake: FakeCopy
@@ -1586,8 +1584,6 @@ struct MarfaFixture {
             settings.server = "https://marfa.example.com"
             settings.destination = destination
             settings.setType(type)
-            settings.lastInstance = recordedInstance
-            settings.instanceChanged = instanceChanged
         }
         self.fake = fake
         signIns = ScriptedSignIns(server: signedIn ? try Server(url: URL(string: settings.server)!, key: "test-key") : nil)
@@ -1617,7 +1613,6 @@ struct MarfaFixture {
                                           throw failure
                                       }
                                       log.record("hydrate")
-                                      return instance
                                   },
                                   drainer: { copy in
                                       log.record("drain")
@@ -1634,10 +1629,6 @@ struct MarfaFixture {
                                           log.record("drain canceled")
                                           return nil
                                       }
-                                  },
-                                  releaser: { _, _ in
-                                      log.record("release")
-                                      return true
                                   },
                                   reader: { copy, id in try await reads.read(id, in: copy) },
                                   closer: { copy in if !reopens { await copy.close() } },

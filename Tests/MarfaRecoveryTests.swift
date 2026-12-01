@@ -1354,62 +1354,32 @@ import Testing
             == "Some unsent changes couldn’t be read. The damaged copy is still on this Mac.")
     }
 
-    @Test func writesHeldForAnotherInstanceAreSentWhenTheInstanceIsTheRecordedOne() async throws {
+    /// Marfa holds a carried write for another instance only when the copy was filled from an instance other than the
+    /// one the write was made for, so its text comes back and the write leaves the queue unsent.
+    @Test func writesHeldForAnotherInstanceComeBack() async throws {
         let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged],
-                                             recordedInstance: "instance-1",
-                                             before: Self.held(.instanceChanged, "carried"))
-        defer { fixture.cleanUp() }
-        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
-        #expect(fixture.log.all == ["open failed", "set aside", "open", "hydrate", "release", "drain"])
-        await fixture.library.recoveriesFinished()
-        #expect(fixture.recovered.isEmpty)
-        #expect(fixture.library.problem == .copySetAside(keptEverything: true))
-        #expect(fixture.settings.lastInstance == "instance-1")
-    }
-
-    @Test(arguments: [(nil, false), ("instance-0", false), ("instance-1", true)] as [(String?, Bool)])
-    func writesHeldForAnotherInstanceComeBackWhenTheInstanceDiffers(_ recorded: String?, _ changed: Bool) async throws {
-        let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged],
-                                             recordedInstance: recorded, instanceChanged: changed,
                                              before: Self.held(.instanceChanged, "made for another Marfa"))
         defer { fixture.cleanUp() }
         try await waitUntil("the text to open as a draft") { fixture.recovered.count == 1 }
+        await fixture.library.recoveriesFinished()
         #expect(fixture.recovered.first?.text == "made for another Marfa")
         #expect(fixture.recovered.first?.error?.hint == "It was made for a different Marfa. Save it to keep it.")
-        #expect(fixture.log.count("release") == 0)
+        #expect(try await fixture.queued().isEmpty)
+        #expect(fixture.creates.allSatisfy { $0.verdict == .blocked(reason: .instanceChanged) })
     }
 
     @Test func writesHeldForAnUnreadRecordComeBack() async throws {
         let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged],
-                                             recordedInstance: "instance-1",
                                              before: Self.held(.recordUnread, "unread record"))
         defer { fixture.cleanUp() }
         try await waitUntil("the text to open as a draft") { fixture.recovered.count == 1 }
+        await fixture.library.recoveriesFinished()
         #expect(fixture.recovered.first?.text == "unread record")
-        #expect(fixture.log.count("release") == 0)
+        #expect(try await fixture.queued().isEmpty)
     }
 
-    @Test func writesHeldForAnotherInstanceAreSentAfterAFailedHydrationAndARelaunch() async throws {
-        let signedOut = MarfaError.signedOut(origin: "https://marfa.example.com", message: "")
-        let first = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged], hydrateFailures: [signedOut],
-                                           recordedInstance: "instance-1",
-                                           before: Self.held(.instanceChanged, "carried"), hydrates: false)
-        defer { first.cleanUp() }
-        try await waitUntil("the hydration to fail") { first.log.all.contains("hydrate failed") }
-        await first.library.recoveriesFinished()
-        #expect(first.log.count("release") == 0)
-        #expect(first.recovered.isEmpty)
-        let second = try await MarfaFixture(destination: .feed, relaunching: first)
-        // The new launch drains when the copy opens and again once the hydration released the held writes.
-        try await waitUntil("the released writes to drain") { second.log.all.drop { $0 != "release" }.contains("drain") }
-        #expect(second.log.count("release") == 1)
-        #expect(second.log.all.firstIndex(of: "hydrate").map { $0 < second.log.all.firstIndex(of: "release")! } == true)
-        await second.library.recoveriesFinished()
-        #expect(second.recovered.isEmpty)
-    }
-
-    /// No instance was recorded, so the first hydration can't say the copy holds the recorded one, and the pad shows
-    /// its held write as not taken. A later hydration that matches must not send it behind the pad's back.
+    /// The pad shows its write held for another instance as not taken, and no later hydration, Off and on again or
+    /// relaunch sends it.
     @Test(arguments: [false, true])
     func aHeldWriteThePadShowedAsNotTakenIsNeverSentLater(_ offAndOn: Bool) async throws {
         let fixture = try await MarfaFixture(destination: .feed, reopens: true)
@@ -1433,22 +1403,15 @@ import Testing
         } else {
             fixture.fake.sendUpdate(CopyUpdate(reread: .parts(Reread.Parts()), connection: .needsHydration(nil)))
         }
-        // The library drains once it has released what it would.
-        try await waitUntil("the copy to hydrate again and drain") {
-            let log = fixture.log.all
-            return fixture.log.count("hydrate") == 2 && log.lastIndex(of: "hydrate").map { log[$0...].contains("drain") } == true
-        }
+        try await waitUntil("the copy to hydrate again") { fixture.log.count("hydrate") == 2 }
         await fixture.library.recoveriesFinished()
-        #expect(fixture.log.count("release") == 0)
-        #expect(fixture.settings.lastInstance == "instance-1")
-        // The decision stands across a relaunch too.
+        try await fixture.drain()
         let relaunched = try await MarfaFixture(destination: .feed, relaunching: fixture)
-        try await waitUntil("the relaunched copy to hydrate and drain") {
-            let log = relaunched.log.all
-            return log.lastIndex(of: "hydrate").map { log[$0...].contains("drain") } == true
-        }
         await relaunched.library.recoveriesFinished()
-        #expect(relaunched.log.count("release") == 0)
+        try await relaunched.drain()
+        #expect(try await relaunched.queued().contains { $0.kind == .createItem } == false)
+        #expect(relaunched.creates.allSatisfy { $0.verdict == .blocked(reason: .instanceChanged) })
+        #expect(pad.text == "held for another Marfa")
     }
 
     @Test func theSetAsideMessageStaysWhenTheServerAnswers() async throws {

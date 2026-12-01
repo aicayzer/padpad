@@ -90,8 +90,8 @@ struct PadMarfaAnswer: Equatable, Sendable {
 }
 
 /// Why Marfa didn't take one of PadPad's writes, for an answer that won't change by itself. A blocked write the
-/// person can mend by signing in again is not one, and neither is a write held for another instance until PadPad
-/// knows the copy holds a different one.
+/// person can mend by signing in again is not one. A write held for another instance is one: Marfa holds it so only
+/// when the copy was filled from an instance other than the one the write was made for.
 enum PadMarfaFailure: Equatable, Sendable {
     case refused(needsUpdate: Bool)
     case dead
@@ -99,13 +99,12 @@ enum PadMarfaFailure: Equatable, Sendable {
     case conflict
     case held(BlockedReason)
 
-    init?(_ verdict: Verdict?, instanceDiffers: Bool) {
+    init?(_ verdict: Verdict?) {
         switch verdict {
         case .refused(let refusal)?: self = .refused(needsUpdate: refusal.code == "contract_mismatch")
         case .dead?: self = .dead
         case .conflicted(nil, _, _)?: self = .conflict
         case .blocked(.credentialRefused, _)?: return nil
-        case .blocked(.instanceChanged, _)? where !instanceDiffers: return nil
         case .blocked(let reason, _)?: self = .held(reason)
         default: return nil
         }
@@ -215,12 +214,10 @@ enum PadMarfaWrite: Sendable {
 final class PadMarfaLibrary {
     /// Opens the working copy. Tests hand back `WorkingCopy.fake`.
     typealias Opener = @Sendable (_ store: URL, _ server: Server) async throws -> WorkingCopy
-    /// Fills the copy with `types`, in both tiers, and returns the instance it was filled from.
-    typealias Hydrator = @Sendable (_ copy: WorkingCopy, _ types: [String]) async throws -> String?
+    /// Fills the copy with `types`, in both tiers.
+    typealias Hydrator = @Sendable (_ copy: WorkingCopy, _ types: [String]) async throws -> Void
     /// Sends what the copy's queue holds. Nil when the drain failed.
     typealias Drainer = @Sendable (_ copy: WorkingCopy) async -> DrainReport?
-    /// Sends again a blocked write. False when the queue didn't release it.
-    typealias Releaser = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> Bool
     /// Reads one item from the copy.
     typealias Reader = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> Item?
     /// Closes the copy. Tests keep the fake open, so it can be opened again.
@@ -316,7 +313,6 @@ final class PadMarfaLibrary {
     @ObservationIgnored private let opener: Opener
     @ObservationIgnored private let hydrator: Hydrator
     @ObservationIgnored private let drainer: Drainer
-    @ObservationIgnored private let releaser: Releaser
     @ObservationIgnored private let reader: Reader
     @ObservationIgnored private let closer: Closer
     @ObservationIgnored private let queueReader: QueueReader
@@ -335,8 +331,6 @@ final class PadMarfaLibrary {
     @ObservationIgnored private var drainsAfterHydrating = false
     /// Whether the set-aside that made the open copy's store kept every unsent write. Nil when it wasn't set aside.
     @ObservationIgnored private var setAside: Bool?
-    /// Whether the open copy holds the instance PadPad recorded, once a hydration says which it holds.
-    @ObservationIgnored private var instance: InstanceMatch = .unknown
     /// Looks through the queue for writes Marfa didn't take. One look runs at a time; a request during it looks once
     /// more after.
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
@@ -355,7 +349,6 @@ final class PadMarfaLibrary {
     @ObservationIgnored private var held: [String: (text: PadMarfaText, order: Int)] = [:]
     @ObservationIgnored private var order = 0
 
-    private enum InstanceMatch { case unknown, matches, differs }
     @ObservationIgnored private var following: [Task<Void, Never>] = []
     @ObservationIgnored private var hydrating: Task<Void, Never>?
     /// Hydrates again after a failure, waiting longer after each one.
@@ -376,10 +369,8 @@ final class PadMarfaLibrary {
          },
          hydrator: @escaping Hydrator = { copy, types in
              _ = try await copy.hydrate(types: types, tier: .all)
-             return try? await copy.status().instanceId
          },
          drainer: @escaping Drainer = { try? await $0.queue.drain() },
-         releaser: @escaping Releaser = { try await $0.queue.release($1) },
          reader: @escaping Reader = { try await $0.items.get($1) },
          closer: @escaping Closer = { await $0.close() },
          queueReader: @escaping QueueReader = { try await $0.queue.all() },
@@ -398,7 +389,6 @@ final class PadMarfaLibrary {
         self.opener = opener
         self.hydrator = hydrator
         self.drainer = drainer
-        self.releaser = releaser
         self.reader = reader
         self.closer = closer
         self.queueReader = queueReader
@@ -643,10 +633,10 @@ final class PadMarfaLibrary {
         let generation = generation
         hydrating = Task { [weak self] in
             do {
-                let instance = try await hydrator(copy, types)
+                try await hydrator(copy, types)
                 guard let self, self.generation == generation else { return }
                 self.hydrating = nil
-                await self.hydrated(copy, from: instance)
+                self.hydrated(copy)
             } catch {
                 guard let self, self.generation == generation else { return }
                 self.hydrating = nil
@@ -669,26 +659,12 @@ final class PadMarfaLibrary {
         }
     }
 
-    /// Records the instance the copy was filled from. Writes held for another instance go to the server once PadPad
-    /// knows the copy holds the instance it recorded before, and the store never held another; otherwise they are
-    /// shown again, and that decision stands: none is sent later. Then sends what the queue holds and lets the pad
-    /// send what waited for the type.
-    private func hydrated(_ copy: WorkingCopy, from instance: String?) async {
+    /// Sends what the queue holds and lets the pad send what waited for the type. Marfa itself sends a write carried
+    /// from a set-aside store when the copy was filled from the instance the write was made for, and holds it for
+    /// another instance otherwise, which PadPad shows as not taken.
+    private func hydrated(_ copy: WorkingCopy) {
         hasHydrated = true
         hydrationFailures = 0
-        if let instance {
-            let recorded = settings.lastInstance
-            self.instance = recorded == instance && !settings.instanceChanged ? .matches : .differs
-            if let recorded, recorded != instance { settings.instanceChanged = true }
-            settings.lastInstance = instance
-        }
-        if self.instance == .matches, let writes = try? await copy.queue.all() {
-            let settled = settings.settledWrites
-            for write in writes where !settled.contains(write.id) {
-                guard case .blocked(.instanceChanged, _)? = write.verdict else { continue }
-                _ = try? await releaser(copy, write.id)
-            }
-        }
         guard self.copy === copy else { return }
         // Said again, since a failed hydration may have replaced the message.
         if let setAside { problem = .copySetAside(keptEverything: setAside) }
@@ -736,10 +712,7 @@ final class PadMarfaLibrary {
 
     /// Why Marfa didn't take a write with this answer, or nil when it took it or may still.
     func failure(of verdict: Verdict?) -> PadMarfaFailure? {
-        let failure = PadMarfaFailure(verdict, instanceDiffers: instance == .differs)
-        // Its text is about to be shown as not taken, so no later hydration may send it, or any write held like it.
-        if failure == .held(.instanceChanged), !settings.instanceChanged { settings.instanceChanged = true }
-        return failure
+        PadMarfaFailure(verdict)
     }
 
     /// The one way a write Marfa didn't take leaves the queue, the look through the queue included: its text is safe
@@ -964,7 +937,7 @@ final class PadMarfaLibrary {
                 steps.append((place, { $0[copy] = $0[target, default: PadMarfaFields()].taking(carried) }))
             case nil, .blocked?:
                 guard !excluding.contains(id), !settled.contains(id),
-                      PadMarfaFailure(write.verdict, instanceDiffers: instance == .differs) == nil else { continue }
+                      PadMarfaFailure(write.verdict) == nil else { continue }
                 steps.append((place, { $0[target, default: PadMarfaFields()].take(carried) }))
             default:
                 continue
@@ -1157,7 +1130,6 @@ final class PadMarfaLibrary {
         hydrationFailures = 0
         drainsAfterHydrating = false
         setAside = nil
-        instance = .unknown
         self.copy = nil
         hasHydrated = false
         if let copy { await closer(copy) }

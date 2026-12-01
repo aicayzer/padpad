@@ -141,6 +141,12 @@ final class EditingShortcuts {
         return true
     }
 
+    /// Gives one action its default back, unless something else now uses it.
+    @discardableResult
+    func restoreDefault(for action: EditingAction) -> Bool {
+        set(action.defaultShortcut, for: action)
+    }
+
     func restoreDefaults() {
         if let global = globalShortcut(), Self.standardShortcuts.values.contains(global) {
             error = "One of these defaults shows or hides PadPad. Change that shortcut first."

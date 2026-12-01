@@ -18,7 +18,7 @@ Xcode may rewrite shared schemes when opening the project. Keep the committed Xc
 
 Use a dedicated development Mac running macOS 27 and Xcode 27 for builds and interactive checks. Never replace or quit an installed app to test a development build. `scripts/build_and_run.sh` builds the isolated Debug product and refuses to replace it while running; `--build-only` skips opening it.
 
-CI uses GitHub-hosted `xcode-27` runners, never persistent personal runners. It runs on pull requests, choosing its lanes by what changed, and when started by hand (`gh workflow run CI --ref main`), which runs every lane. Pushes to `main` run no CI, so a candidate's commit on `main` gets a manual run first. [DEVELOPMENT.md](DEVELOPMENT.md) lists the lanes and test plans. Window suites use `PAD_WINDOW_TESTS=1`; with xcodebuild, pass `TEST_RUNNER_PAD_WINDOW_TESTS=1`. Leave it unset on an occupied desktop.
+CI uses GitHub-hosted `xcode-27` runners, never persistent personal runners. It runs on pull requests, choosing its lanes by what changed, and on every push to `main`, which runs every lane and the Release build. [DEVELOPMENT.md](DEVELOPMENT.md) lists the lanes and test plans. Window suites use `PAD_WINDOW_TESTS=1`; with xcodebuild, pass `TEST_RUNNER_PAD_WINDOW_TESTS=1`. Leave it unset on an occupied desktop.
 
 The shared `Pad UI Tests` scheme exercises real keyboard and window interactions in an isolated desktop session. It uses launch-argument preferences to discard disposable scratch text, and keeps screenshots only from failing tests. Run it separately from all other GUI tests; it requires macOS UI testing permission. An in-process panel test does not establish that macOS accepted a foreground activation request.
 
@@ -39,7 +39,7 @@ The shared `Pad UI Tests` scheme exercises real keyboard and window interactions
 ## Candidate steps
 
 1. Open a pull request that sets `MARKETING_VERSION` in `project.yml` to the planned version, regenerates the project with `xcodegen generate`, and changes nothing else in the generated files. Merge it once CI passes.
-2. Run CI on `main` by hand (`gh workflow run CI --ref main`) and wait until it passes on the merged commit.
+2. Wait until CI on `main` passes on the merged commit. The push starts it; `gh workflow run CI --ref main` runs it again by hand.
 3. Validate the tag with `scripts/validate-release.sh vX.Y.Z-beta.N`, then push it on that commit. Xcode Cloud archives it and sends the build to TestFlight.
 4. In App Store Connect, confirm that the build of that version and number finished processing (`VALID`), is in the internal group, and is ready for internal testing, then hand the version and build number over for TestFlight acceptance.
 5. Create the GitHub prerelease on the tag, as described above.

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { scope, uiResourcesOf } from './ci-scope.mjs'
@@ -118,8 +119,20 @@ test('the generated project is read from project.yml, which names the UI test re
 
 test('the workflow gives every lane to the roll-up', () => {
   const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8')
-  const declared = [...workflow.matchAll(/^ {2}([a-z]+):\n/gm)].map((match) => match[1])
+  const jobs = workflow.slice(workflow.indexOf('\njobs:\n'))
+  const declared = [...jobs.matchAll(/^ {2}([a-z]+):\n/gm)].map((match) => match[1])
   const rollUp = workflow.match(/needs: \[([^\]]+)\]\n\s+if: always\(\)/)?.[1].split(',').map((name) => name.trim())
   assert.ok(rollUp, 'the roll-up lists its needs')
   assert.deepEqual([...rollUp].sort(), declared.filter((name) => name !== 'result').sort())
+})
+
+test('pushes to main and manual runs keep every lane', () => {
+  const run = (event) =>
+    execFileSync(process.execPath, [new URL('./ci-scope.mjs', import.meta.url).pathname], {
+      encoding: 'utf8',
+      env: { ...process.env, EVENT: event, GITHUB_OUTPUT: '' },
+    })
+  for (const event of ['push', 'workflow_dispatch']) {
+    assert.equal(run(event).trim(), 'editor=true\nscripts=true\napp=true\nui=true')
+  }
 })

@@ -92,14 +92,27 @@ struct PadAlert: Equatable {
         return PadAlert(title: "Move “\(name)” to Trash?", message: message, action: .moveToTrash)
     }
 
-    /// Tells once that Marfa didn't take a move to or from the Trash, which changed nothing.
+    /// Tells once that Marfa didn't take a move to or from the Trash, which changed nothing. It says where the note is
+    /// only where Marfa's answer says so: a restore of a note no longer in the Trash, or of one deleted for good, and a
+    /// move the server refused, which left the note where it was.
     static func trashFailure(_ failure: PadTrashFailure) -> PadAlert {
         let note = failure.name.map { "“\($0)”" }
-        let title = failure.restoring
-            ? note.map { "\($0) wasn’t restored" } ?? "A note wasn’t restored"
-            : note.map { "\($0) wasn’t moved to the Trash" } ?? "A note wasn’t moved to the Trash"
-        let place = failure.restoring ? "It’s still in the Trash." : "It’s still in All Notes."
-        return PadAlert(title: title, message: "\(failure.failure.reason) \(place)")
+        guard failure.restoring else {
+            let title = note.map { "\($0) wasn’t moved to the Trash" } ?? "A note wasn’t moved to the Trash"
+            guard case .refused = failure.failure else { return PadAlert(title: title, message: failure.failure.reason) }
+            return PadAlert(title: title, message: "\(failure.failure.reason) It’s still in All Notes.")
+        }
+        switch failure.code {
+        case "invalid_transition":
+            return PadAlert(title: note.map { "\($0) was already restored" } ?? "A note was already restored",
+                            message: "It’s no longer in the Trash.")
+        case "item_not_found":
+            return PadAlert(title: note.map { "\($0) wasn’t restored" } ?? "A note wasn’t restored",
+                            message: "It’s no longer in Marfa.")
+        default:
+            return PadAlert(title: note.map { "\($0) wasn’t restored" } ?? "A note wasn’t restored",
+                            message: failure.failure.reason)
+        }
     }
 
     /// Shows an alert, then reports whether the person chose its action.

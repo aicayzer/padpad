@@ -184,6 +184,8 @@ enum PadMarfaRelease: CaseIterable {
     case sentAgain
     /// The person discarded their text where PadPad showed it.
     case discarded
+    /// A move to or from the Trash, which carries no text.
+    case carriesNoText
 }
 
 /// The title and text an item holds as far as a pad's writes say. Nil for a field no write set.
@@ -294,6 +296,14 @@ struct PadTrashFailure: Equatable {
     /// The note's name, where PadPad knows it.
     let name: String?
     let failure: PadMarfaFailure
+    /// The server's code, where it refused the move.
+    var code: String? = nil
+
+    /// The code a refusal carries: the envelope's, else the reason, which holds the server's code verbatim.
+    static func code(of verdict: Verdict?) -> String? {
+        guard case .refused(let refusal)? = verdict else { return nil }
+        return refusal.code ?? refusal.reason
+    }
 }
 
 /// PadPad's one working copy of a Marfa: opened with the sign-in's server, hydrated with the granted types in the
@@ -401,6 +411,9 @@ final class PadMarfaLibrary {
     @ObservationIgnored var onProblem: (@MainActor (PadMarfaProblem) -> Void)?
     /// Called once for each move to or from the Trash that Marfa didn't take.
     @ObservationIgnored var onTrashFailure: (@MainActor (PadTrashFailure) -> Void)?
+    /// Called after a move to or from the Trash was queued or let go, so a pad that kept its text through a move can
+    /// go on in its note once the note is back in the copy.
+    @ObservationIgnored var onTrashChanged: (@MainActor () -> Void)?
     /// Called when the copy opens, so a pad can send what waited for it.
     @ObservationIgnored var onOpen: (@MainActor () -> Void)?
     /// Called when a hydration finishes, so a pad can send what the copy couldn't take before it knew the type.
@@ -1063,7 +1076,7 @@ final class PadMarfaLibrary {
             guard let onFailure, settings.settledWrites.isDisjoint(with: recovery.writes) else { continue }
             if let reason = onFailure(recovery) { settle(recovery.writes, because: reason) }
         }
-        await tellTrashFailures(in: writes, known: known, copy: copy)
+        let trashLetGo = await tellTrashFailures(in: writes, known: known, copy: copy)
         let settled = settings.settledWrites
         var forget: [String] = []
         // Latest first, so a write goes before the one it depends on.
@@ -1080,6 +1093,8 @@ final class PadMarfaLibrary {
             }
         }
         if !forget.isEmpty { _ = try? await copy.queue.forgetAnswered(ids: forget) }
+        // A move to the Trash that was let go put its note back.
+        if trashLetGo { onTrashChanged?() }
     }
 
     /// The title and text an item's failed writes carried, in queue order, and the item's own for what they didn't.
@@ -1121,19 +1136,25 @@ final class PadMarfaLibrary {
 
     /// Tells once each move to or from the Trash that Marfa didn't take, and settles it, so the look through the queue
     /// lets it go: a refused one is discarded and a held one withdrawn, which puts the note back where it was. A move
-    /// to the Trash of a note already there or gone did what it was for, so it goes without a word.
-    private func tellTrashFailures(in writes: [QueuedWrite], known: Set<String>, copy: WorkingCopy) async {
+    /// to the Trash of a note already there or gone did what it was for, so it goes without a word. Returns whether it
+    /// let any move go.
+    private func tellTrashFailures(in writes: [QueuedWrite], known: Set<String>, copy: WorkingCopy) async -> Bool {
+        var letGo = false
         for write in writes where Self.movesTrash(write.kind) && !known.contains(write.id) {
-            guard let failure = failure(of: write.verdict) else { continue }
-            settings.settledWrites.insert(write.id)
+            guard let failure = failure(of: write.verdict),
+                  !settle([write.id], because: .carriesNoText).isEmpty else { continue }
+            letGo = true
+            let code = PadTrashFailure.code(of: write.verdict)
             if write.kind == .deleteItem, case .refused(let refusal)? = write.verdict,
-               refusal.trashed || refusal.code == "not_found" || refusal.reason == "not_found" { continue }
+               refusal.trashed || code == "item_not_found" { continue }
             var name = write.itemId.flatMap { trashNames[$0] }
             if name == nil, let id = write.itemId, let row = try? await copy.items.get(id) {
                 name = PadWorkspace.noteName(row)
             }
-            onTrashFailure?(PadTrashFailure(restoring: write.kind == .restoreItem, name: name, failure: failure))
+            onTrashFailure?(PadTrashFailure(restoring: write.kind == .restoreItem, name: name, failure: failure,
+                                            code: code))
         }
+        return letGo
     }
 
     /// Queues a move of a note to the Trash. It goes when Marfa answers, like every write.
@@ -1158,6 +1179,7 @@ final class PadMarfaLibrary {
         }
         drainSoon()
         refreshRecentNotes()
+        onTrashChanged?()
     }
 
     /// The notes of the notes' type in the Trash, newest first: a move still on its way shows only in the copy, and

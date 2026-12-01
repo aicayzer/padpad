@@ -3550,14 +3550,15 @@ final class AnswerLog {
         #expect(try await fixture.library.notes().contains { $0.id == id })
     }
 
-    /// A move of a note already in the Trash, or gone, did what it was for, so it goes without a word.
-    @Test func aMoveOfANoteAlreadyGoneGoesQuietly() async throws {
+    /// A move of a note already in the Trash, or gone, did what it was for, so it goes without a word. Marfa answers
+    /// both `404 item_not_found`, with `trashed` for a note in the Trash.
+    @Test(arguments: [Refusal(reason: "item_not_found", code: "item_not_found"),
+                      Refusal(reason: "item_not_found", code: "item_not_found", trashed: true)])
+    func aMoveOfANoteAlreadyGoneGoesQuietly(refusal: Refusal) async throws {
         let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let id = try await note("gone", in: fixture)
-        fixture.fake.verdict = { write in
-            write.kind == .deleteItem ? .refused(Refusal(reason: "not_found", code: "not_found")) : .accepted
-        }
+        fixture.fake.verdict = { write in write.kind == .deleteItem ? .refused(refusal) : .accepted }
         #expect(await fixture.workspace.moveToTrash(id, name: "Elsewhere"))
         try await fixture.drain()
         fixture.library.recoverSoon()
@@ -3578,9 +3579,162 @@ final class AnswerLog {
         fixture.library.recoverSoon()
         try await waitUntil("the refusal to be told") { !fixture.alerts.alerts.isEmpty }
         await fixture.library.recoveriesFinished()
-        #expect(fixture.alerts.alerts == [PadAlert(title: "“Old” wasn’t restored",
-                                                   message: "Marfa refused it: Not allowed. It’s still in the Trash.")])
+        #expect(fixture.alerts.alerts == [PadAlert(title: "“Old” wasn’t restored", message: "Marfa refused it: Not allowed.")])
         #expect(try await fixture.queued().contains { $0.kind == .restoreItem } == false)
+    }
+
+    /// Marfa answers `400 invalid_transition` to a restore of a note no longer in the Trash, and `404 item_not_found`
+    /// to one of a note deleted for good. The alert says which.
+    @Test(arguments: [
+        (Refusal(reason: "invalid_transition", code: "invalid_transition", message: "Item is not in the trash."),
+         PadAlert(title: "“Old” was already restored", message: "It’s no longer in the Trash.")),
+        (Refusal(reason: "item_not_found", code: "item_not_found", message: "Item not found."),
+         PadAlert(title: "“Old” wasn’t restored", message: "It’s no longer in Marfa.")),
+    ])
+    func aRestoreSaysWhereTheNoteIs(refusal: Refusal, alert: PadAlert) async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let id = try await note("binned", title: "Old", in: fixture)
+        #expect(await fixture.workspace.moveToTrash(id, name: "Old"))
+        try await fixture.drain()
+        fixture.fake.verdict = { $0.kind == .restoreItem ? .refused(refusal) : .accepted }
+        try await fixture.library.restore(PadTrashedNote(id: id, name: "Old", trashedAt: nil))
+        try await fixture.drain()
+        fixture.library.recoverSoon()
+        try await waitUntil("the refusal to be told") { !fixture.alerts.alerts.isEmpty }
+        await fixture.library.recoveriesFinished()
+        #expect(fixture.alerts.alerts == [alert])
+    }
+
+    /// A window that kept its text through a move Marfa refused goes on in its note: it no longer says the note is in
+    /// the Trash, opening the note brings it forward, and its text goes to the note, never to a new one.
+    @Test func aWindowGoesOnInItsNoteWhenTheMoveIsRefused() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let id = try await note("before", in: fixture)
+        let window = try await window(on: id, in: fixture)
+        let pause = ManualPause()
+        window.marfaPause = pause
+        window.text = "typed, not sent"
+        fixture.fake.verdict = { $0.kind == .deleteItem ? Self.refused : .accepted }
+        #expect(await fixture.workspace.moveToTrash(id, name: "Elsewhere"))
+        #expect(window.error == PadDocument.movedToTrash)
+        try await fixture.drain()
+        fixture.library.recoverSoon()
+        try await waitUntil("the refusal to be told") { fixture.alerts.alerts.contains { $0.title.contains("Trash") } }
+        await fixture.library.recoveriesFinished()
+        try await waitUntil("the window to go on in its note") { window.marfaLink?.deletedElsewhere == false }
+        _ = await window.marfaSending?.value
+        #expect(window.error == nil)
+        #expect(window.marfaLink?.trashedHere == false)
+        #expect(window.text == "typed, not sent")
+        #expect(window.marfaLink?.itemID == id)
+        #expect(fixture.workspace.pad(showing: id) === window)
+
+        let creates = fixture.creates.count
+        await window.saveToMarfa()
+        try await fixture.drain()
+        #expect(window.marfaLink?.itemID == id)
+        #expect(window.notice == "Saved to Marfa")
+        #expect(fixture.creates.count == creates, "Save updated the note instead of making a new one")
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "typed, not sent")
+    }
+
+    /// A window that kept its text through a move goes on in its note once the note is restored, and sends its text to
+    /// it.
+    @Test func aWindowGoesOnInItsNoteWhenTheNoteIsRestored() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let id = try await note("before", in: fixture)
+        let window = try await window(on: id, in: fixture)
+        let pause = ManualPause()
+        window.marfaPause = pause
+        window.text = "typed, not sent"
+        #expect(await fixture.workspace.moveToTrash(id, name: "Elsewhere"))
+        try await fixture.drain()
+        await window.reconcileWithMarfa()?.value
+        #expect(window.error == PadDocument.movedToTrash)
+
+        let creates = fixture.creates.count
+        try await fixture.library.restore(PadTrashedNote(id: id, name: "Elsewhere", trashedAt: nil))
+        try await waitUntil("the window to go on in its note") { window.marfaLink?.deletedElsewhere == false }
+        #expect(window.error == nil)
+        #expect(window.text == "typed, not sent")
+        #expect(fixture.workspace.pad(showing: id) === window)
+        #expect(pause.isWaiting, "the window sends its text to the note after the pause")
+        pause.fire()
+        _ = await window.marfaSending?.value
+        try await fixture.drain()
+        #expect(fixture.creates.count == creates)
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "typed, not sent")
+        #expect(!window.isDirty)
+    }
+
+    /// A send that finishes while the confirmation is open doesn't make it false: the window it said stays open does.
+    @Test func theConfirmationHoldsWhenASendFinishesWhileItIsOpen() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let id = try await note("before", in: fixture)
+        let window = try await window(on: id, in: fixture)
+        let pause = ManualPause()
+        window.marfaPause = pause
+        window.text = "typed, not sent"
+        fixture.alerts.confirms = true
+        fixture.alerts.waits = true
+        fixture.workspace.confirmMoveToTrash(id, name: "Elsewhere", in: nil)
+        try await waitUntil("the confirmation") { fixture.alerts.last != nil }
+        #expect(fixture.alerts.last?.message == "You can restore it from the Trash. Its window stays open with your "
+            + "unsaved changes. To keep them as a new note, save them.")
+        pause.fire()
+        _ = await window.marfaSending?.value
+        try await fixture.drain()
+        #expect(window.leavesForTrashCleanly)
+        fixture.alerts.answer()
+        try await waitUntil("the move") { fixture.fake.writes.contains { $0.kind == .deleteItem } }
+        await settleRunLoop()
+        #expect(fixture.workspace.documents.contains { $0 === window })
+        #expect(window.text == "typed, not sent")
+        #expect(window.error == PadDocument.movedToTrash)
+    }
+
+    /// Signing out removes a move Marfa hadn't taken, so a window that kept its text no longer says the note moved.
+    @Test func signingOutTakesBackTheTrashMessage() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let id = try await note("before", in: fixture)
+        let window = try await window(on: id, in: fixture)
+        let pause = ManualPause()
+        window.marfaPause = pause
+        window.text = "typed, not sent"
+        #expect(await fixture.workspace.moveToTrash(id, name: "Elsewhere"))
+        #expect(window.error == PadDocument.movedToTrash)
+        #expect(await fixture.library.signOut { _ in true } == .signedOut)
+        #expect(window.error == nil)
+        #expect(window.text == "typed, not sent")
+        #expect(window.isDirty)
+    }
+
+    /// A send queued while a move waits for a send on its way goes after the move, so it neither reaches the note nor
+    /// marks the window saved.
+    @Test func aSendQueuedDuringTheMoveDoesntMarkTheWindowSaved() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let id = try await note("before", in: fixture)
+        let window = try await window(on: id, in: fixture)
+        let pause = ManualPause()
+        window.marfaPause = pause
+        window.text = "on its way"
+        pause.fire()
+        let moving = Task { await fixture.workspace.moveToTrash(id, name: "Elsewhere") }
+        await Task.yield()
+        window.text = "typed after"
+        window.queueMarfaSend()
+        #expect(await moving.value)
+        _ = await window.marfaSending?.value
+        #expect(window.error == PadDocument.movedToTrash)
+        #expect(window.isDirty)
+        let kinds = fixture.fake.writes.filter { $0.itemId == id }.map(\.kind)
+        #expect(kinds.last == .deleteItem, "nothing went to the note after the move")
     }
 
     @Test func historyOffersTheTrashForNotesOnly() async throws {

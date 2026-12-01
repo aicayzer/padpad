@@ -114,9 +114,9 @@ enum PadSignInOutcome: Error, Hashable, Sendable {
     case noWindow
     /// Anything else that stopped the sign-in.
     case failed
-    /// The sign-in finished but doesn't let PadPad write the notes' type, so it isn't used.
+    /// The sign-in finished but doesn't let PadPad write the notes' type.
     case typeNotGranted
-    /// The owner's approval left out these scopes, which PadPad needs, so the sign-in isn't used.
+    /// The owner's approval left out these scopes, which PadPad needs.
     case scopesLeftOut([String])
 
     init(_ error: any Error) {

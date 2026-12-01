@@ -457,6 +457,31 @@ import Testing
         #expect(fixture.fake.writes.isEmpty)
     }
 
+    /// What the owner's approval left out stays said while the server answers, until a sign-in that holds it all.
+    @Test(arguments: [false, true])
+    func aSignInWhoseApprovalLeftOutAScopeSaysSo(_ withCode: Bool) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let library = fixture.library
+        func signIn() async throws {
+            if withCode { _ = try await library.startCodeSignIn().finish() } else { try await library.signInWithBrowser() }
+            try await waitUntil("the copy to open") { library.copy != nil }
+        }
+        fixture.signIns.leftOut = ["core.note:write"]
+        try await signIn()
+        #expect(library.scopesLeftOut == ["core.note:write"])
+        #expect(library.problem == .scopesLeftOut(["core.note:write"]))
+        #expect(fixture.pad.error?.text == "Marfa didn’t allow PadPad to write core.note.")
+        #expect(fixture.pad.error?.hint == "Sign in again and allow it to keep your pads in Marfa.")
+        fixture.fake.send(Change(origin: .serverReachable, itemId: nil, edgeId: nil))
+        await fixture.idle()
+        #expect(library.problem == .scopesLeftOut(["core.note:write"]))
+        fixture.signIns.leftOut = []
+        try await signIn()
+        #expect(library.scopesLeftOut.isEmpty)
+        #expect(library.problem == nil)
+    }
+
     @Test func aContractMismatchSaysPadPadNeedsAnUpdate() {
         #expect(PadMarfaProblem(MarfaError.contractMismatch(served: "1", expected: 0, status: 412, writeSent: false,
                                                             message: "", server: nil)) == .needsUpdate)
@@ -1329,6 +1354,7 @@ final class ScriptedSignIns: PadSignIns {
         var signOuts = 0
         var failSignOut = false
         var failLookup = false
+        var leftOut: [String] = []
     }
 
     private let state: Mutex<State>
@@ -1350,6 +1376,12 @@ final class ScriptedSignIns: PadSignIns {
 
     func use(_ server: Server?) { state.withLock { $0.server = server } }
 
+    /// The scopes the next sign-ins' approvals leave out.
+    var leftOut: [String] {
+        get { state.withLock { $0.leftOut } }
+        set { state.withLock { $0.leftOut = newValue } }
+    }
+
     func server(at address: URL) throws -> Server? {
         try state.withLock {
             if $0.failLookup { throw CocoaError(.fileReadNoPermission) }
@@ -1357,10 +1389,12 @@ final class ScriptedSignIns: PadSignIns {
         }
     }
     func scopes(at address: URL) throws -> [String]? { nil }
-    @MainActor func signInWithBrowser(to address: URL, type: String) async throws {}
+    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String] { leftOut }
 
     func startCodeSignIn(to address: URL, type: String) async throws -> PadCodeSignIn {
-        PadCodeSignIn(code: "ABCD-EFGH", address: address, completeAddress: nil, expiresAt: .distantFuture, finish: {})
+        let leftOut = leftOut
+        return PadCodeSignIn(code: "ABCD-EFGH", address: address, completeAddress: nil, expiresAt: .distantFuture,
+                             finish: { leftOut })
     }
 
     func signOut(of address: URL) async throws -> SignOutOutcome {

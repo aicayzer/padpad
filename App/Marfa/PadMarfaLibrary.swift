@@ -17,6 +17,8 @@ enum PadMarfaProblem: Equatable {
     case copySetAside(keptEverything: Bool)
     /// The sign-in can't write the pads' type, or the server doesn't know it.
     case typeNotAllowed
+    /// The owner's approval of the last sign-in left out scopes PadPad asked for, such as writing the pads' type.
+    case scopesLeftOut([String])
     /// The server refused a pad's last change. The pad keeps its text.
     case refused
     /// Anything else that stopped PadPad from using Marfa.
@@ -39,6 +41,15 @@ enum PadMarfaProblem: Equatable {
         }
     }
 
+    /// What the scopes let PadPad do, in words: "write core.note" for `core.note:write`.
+    private static func described(_ scopes: [String]) -> String {
+        let named = scopes.map { scope in
+            guard let colon = scope.lastIndex(of: ":") else { return scope }
+            return "\(scope[scope.index(after: colon)...]) \(scope[..<colon])"
+        }
+        return named.formatted(.list(type: .and))
+    }
+
     var message: PadMessage {
         switch self {
         case .needsUpdate: PadMessage(text: "PadPad needs an update to work with this Marfa.", hint: "Your pads are kept on this Mac.")
@@ -50,6 +61,9 @@ enum PadMarfaProblem: Equatable {
                        hint: keptEverything ? "Your unsent changes were kept."
                            : "Some unsent changes couldn’t be read. The damaged copy is still on this Mac.")
         case .typeNotAllowed: PadMessage(text: "PadPad can’t keep pads as this type.", hint: "Choose another type in Settings.")
+        case .scopesLeftOut(let scopes):
+            PadMessage(text: "Marfa didn’t allow PadPad to \(Self.described(scopes)).",
+                       hint: "Sign in again and allow it to keep your pads in Marfa.")
         case .refused: PadMessage(text: "Marfa didn’t accept this pad’s last change.", hint: "Your text is still here.")
         case .unavailable: PadMessage(text: "PadPad can’t reach Marfa right now.", hint: "Your pads are kept on this Mac.")
         }
@@ -283,6 +297,9 @@ final class PadMarfaLibrary {
     }
     /// Whether a sign-in is kept for the server in Settings.
     private(set) var isSignedIn = false
+    /// The scopes PadPad asked for that the owner's approval of the last sign-in on this launch left out. Empty after a
+    /// sign-out, and after a relaunch, since a sign-in read from the keychain doesn't say.
+    private(set) var scopesLeftOut: [String] = []
     /// Whether a hydration finished since the copy opened. Until then the copy may not know the pads' type yet.
     private(set) var hasHydrated = false
 
@@ -504,12 +521,13 @@ final class PadMarfaLibrary {
     /// Throws a `PadSignInOutcome`.
     func signInWithBrowser() async throws {
         guard let address = settings.serverURL else { throw PadSignInOutcome.notMarfa }
+        let leftOut: [String]
         do {
-            try await signIns.signInWithBrowser(to: address, type: settings.type)
+            leftOut = try await signIns.signInWithBrowser(to: address, type: settings.type)
         } catch {
             throw PadSignInOutcome(error)
         }
-        await restart()
+        await restart(leftOut: leftOut)
     }
 
     /// Starts a sign-in the person approves with a code on any device. Its `finish` opens the copy with the new
@@ -524,20 +542,30 @@ final class PadMarfaLibrary {
         }
         return PadCodeSignIn(code: started.code, address: started.address, completeAddress: started.completeAddress,
                              expiresAt: started.expiresAt, finish: { [weak self] in
+                                 let leftOut: [String]
                                  do {
-                                     try await started.finish()
+                                     leftOut = try await started.finish()
                                  } catch {
                                      throw PadSignInOutcome(error)
                                  }
-                                 await self?.restart()
+                                 await self?.restart(leftOut: leftOut)
+                                 return leftOut
                              })
     }
 
-    /// Opens the copy again with the sign-in kept now. The queue stays in the store.
-    private func restart() async {
+    /// Opens the copy again with the sign-in kept now. The queue stays in the store. After a sign-in, `leftOut` is
+    /// what its approval left out, which the pads show until a later sign-in or sign-out.
+    private func restart(leftOut: [String]? = nil) async {
         await closeCopy()
-        problem = nil
+        if let leftOut { scopesLeftOut = leftOut }
+        problem = standingProblem
         start()
+    }
+
+    /// The problem that stays while the server answers.
+    private var standingProblem: PadMarfaProblem? {
+        if let setAside { return .copySetAside(keptEverything: setAside) }
+        return scopesLeftOut.isEmpty ? nil : .scopesLeftOut(scopesLeftOut)
     }
 
     /// The open copy, waiting for it while it opens. Nil while signed out or when it couldn't open.
@@ -605,7 +633,7 @@ final class PadMarfaLibrary {
     /// The server answers again, so a problem it caused is over. A replaced copy stays said while it is open.
     private func serverAnswered() {
         guard problem != .storeDamaged else { return }
-        problem = setAside.map { .copySetAside(keptEverything: $0) }
+        problem = standingProblem
     }
 
     /// The types the copy holds: those the sign-in reaches by name, and always the pads' type.
@@ -1093,6 +1121,7 @@ final class PadMarfaLibrary {
         held = [:]
         _ = onLocalDraft?(false)
         settings.forgetCopy()
+        scopesLeftOut = []
         problem = nil
         return .signedOut
     }

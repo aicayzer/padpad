@@ -14,8 +14,9 @@ protocol PadSignIns: Sendable {
     /// server came from a key, whose reach PadPad cannot read.
     func scopes(at address: URL) throws -> [String]?
 
-    /// Signs in through the system's web authentication session over PadPad's window, asking to write `type`.
-    @MainActor func signInWithBrowser(to address: URL, type: String) async throws
+    /// Signs in through the system's web authentication session over PadPad's window, asking to write `type`. Returns
+    /// the scopes asked for that the owner's approval left out.
+    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String]
 
     /// Starts a device sign-in: the person approves it with a code on any device. It asks for what the browser asks for.
     func startCodeSignIn(to address: URL, type: String) async throws -> PadCodeSignIn
@@ -64,8 +65,9 @@ struct PadCodeSignIn: Sendable {
     /// The approval page with the code filled in, where the server gives one.
     let completeAddress: URL?
     let expiresAt: Date
-    /// Waits until the person decides, then keeps the sign-in. Cancel the task to stop waiting.
-    let finish: @Sendable () async throws -> Void
+    /// Waits until the person decides, then keeps the sign-in and returns the scopes asked for that the approval left
+    /// out. Cancel the task to stop waiting.
+    let finish: @Sendable () async throws -> [String]
 }
 
 /// Why a sign-in did not finish, in terms PadPad words itself. No case carries what the package, the system or the
@@ -185,16 +187,16 @@ struct SystemPadSignIns: PadSignIns {
         try authorization(for: address).credential()?.scopes
     }
 
-    @MainActor func signInWithBrowser(to address: URL, type: String) async throws {
+    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String] {
         guard let window = anchor() else { throw PadNoSignInWindow() }
-        _ = try await authorization(for: address, type: type).signIn(presentingFrom: window)
+        return try await authorization(for: address, type: type).signIn(presentingFrom: window).scopesLeftOut
     }
 
     func startCodeSignIn(to address: URL, type: String) async throws -> PadCodeSignIn {
         let started = try await authorization(for: address, type: type).startDeviceSignIn()
         return PadCodeSignIn(code: started.userCode, address: started.verificationURL,
                              completeAddress: started.verificationURLComplete, expiresAt: started.expiresAt,
-                             finish: { _ = try await started.credential() })
+                             finish: { try await started.credential().scopesLeftOut })
     }
 
     func signOut(of address: URL) async throws -> SignOutOutcome {

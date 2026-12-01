@@ -542,6 +542,27 @@ import Testing
         #expect(await fixture.library.workingCopy() != nil)
     }
 
+    /// A key from the environment is the sign-in for its server: signing in uses it as it is, by browser or code, and
+    /// starts neither.
+    @Test(arguments: [false, true])
+    func aKeyFromTheEnvironmentSignsInWithoutStartingASignIn(_ withCode: Bool) async throws {
+        let fixture = try await MarfaFixture(setup: .off)
+        defer { fixture.cleanUp() }
+        let address = try #require(fixture.settings.serverURL)
+        fixture.signIns.usesKey = true
+        fixture.signIns.keptScopes = nil
+        if withCode {
+            #expect(try await fixture.library.startCodeSignIn(to: address) == nil)
+        } else {
+            try await fixture.library.signInWithBrowser(to: address)
+        }
+        #expect(fixture.signIns.codeSignIns == 0)
+        #expect(fixture.signIns.browserSignIns == 0)
+        #expect(fixture.settings.saveTo == .marfa)
+        await fixture.library.switching?.value
+        #expect(await fixture.library.workingCopy() != nil)
+    }
+
     /// The package adds `offline_access` to every request, and PadPad never reads the owner's name to write. PadPad
     /// can keep notes without either, so it says nothing of them.
     @Test(arguments: [false, true])
@@ -1125,6 +1146,30 @@ import Testing
         #expect(update.baseVersion == 2)
         try await fixture.drain()
         #expect(try await fixture.fake.copy.items.get(id)?.body == "changed since\nand here")
+    }
+
+    /// A note with no title is named by its first line in History and All Notes, shortened as a title is: whole up to
+    /// 120 characters, otherwise cut with an ellipsis, so a cut line never reads as the whole name.
+    @Test func anUntitledNoteIsNamedByItsFirstLineShortenedAsATitleIs() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let line = String(repeating: "A long first line ", count: 8).trimmingCharacters(in: .whitespaces)
+        try #require(line.count > 120)
+        let short = "Short first line, longer than eighty characters but not as long as one hundred and twenty."
+        try #require(short.count > 80 && short.count <= 120)
+        var names: [String] = []
+        for body in [line + "\nmore", "\n  " + short + "\nmore"] {
+            let made = try await fixture.fake.copy.items.create(Draft(type: "core.note", properties: ["body": .string(body)],
+                                                                        tier: .library))
+            try await fixture.drain()
+            let id = try #require(made.itemId)
+            let listed = try #require(try await fixture.library.note(id))
+            #expect(listed.title == nil)
+            names.append(PadWorkspace.noteName(listed))
+        }
+        #expect(names[0].count == 120)
+        #expect(names[0].hasSuffix("…"))
+        #expect(names[1] == short)
     }
 
     /// PadPad never cuts or rewrites a title it didn't make. Only what is shown is shortened.
@@ -1957,6 +2002,46 @@ final class TitleOnServer: Sendable {
         #expect(try other.server(at: address) == nil)
     }
 
+    /// `MARFA_API_URL` and `MARFA_API_KEY` stand in for the sign-in to that server, and PadPad never reads or writes the
+    /// keychain while they are set.
+    @MainActor
+    @Test func aKeyInTheEnvironmentStandsInForTheSignInWithoutTheKeychain() async throws {
+        let memory = MemoryKeychain()
+        _ = try memory.signIn(to: address, service: "test.pad", scopes: ["core.note:write"])
+        let readsBefore = memory.reads
+        let signIns = SystemPadSignIns(bundleIdentifier: "test.pad", keychain: memory.keychain,
+                                       environment: ["MARFA_API_URL": "https://marfa.example.com/", "MARFA_API_KEY": "key"],
+                                       anchor: { nil })
+        #expect(signIns.usesKey)
+        let server = try #require(try signIns.server(at: address))
+        #expect(server.key == "key")
+        #expect(try signIns.scopes(at: address) == nil)
+        #expect(try signIns.server(at: URL(string: "https://other.example.com")!) == nil)
+        #expect(try await signIns.signOut(of: address) == .nothingKept)
+        await #expect(throws: PadSignInOutcome.keyOnly) {
+            try await signIns.signInWithBrowser(to: URL(string: "https://other.example.com")!, scopes: ["core.note:write"])
+        }
+        await #expect(throws: PadSignInOutcome.keyOnly) {
+            _ = try await signIns.startCodeSignIn(to: URL(string: "https://other.example.com")!, scopes: ["core.note:write"])
+        }
+        #expect(memory.reads == readsBefore, "the keychain was read while a key was set")
+        // The kept sign-in is still there for a run without the key.
+        let kept = SystemPadSignIns(bundleIdentifier: "test.pad", keychain: memory.keychain, environment: [:], anchor: { nil })
+        #expect(!kept.usesKey)
+        #expect(try kept.scopes(at: address) == ["core.note:write"])
+    }
+
+    /// A key named only in part never falls back to the keychain.
+    @Test func aKeyNamedInPartNeverReadsTheKeychain() throws {
+        let memory = MemoryKeychain()
+        let signIns = SystemPadSignIns(bundleIdentifier: "test.pad", keychain: memory.keychain,
+                                       environment: ["MARFA_API_URL": "https://marfa.example.com"], anchor: { nil })
+        #expect(!signIns.usesKey)
+        #expect(throws: (any Error).self) { try signIns.server(at: address) }
+        #expect(throws: (any Error).self) { try signIns.scopes(at: address) }
+        #expect(memory.reads == 0)
+    }
+
     @Test func theRedirectFollowsTheBundleIdentifier() {
         #expect(SystemPadSignIns(bundleIdentifier: "me.cyzr.pad", keychain: MemoryKeychain().keychain).redirectAddress
             == "me.cyzr.pad:/signed-in")
@@ -2675,6 +2760,7 @@ final class ScriptedSignIns: PadSignIns {
         var codeSignIns = 0
         var codeScopes: [[String]] = []
         var leftOut: [String] = []
+        var usesKey = false
     }
 
     private let state: Mutex<State>
@@ -2695,6 +2781,12 @@ final class ScriptedSignIns: PadSignIns {
     }
 
     func use(_ server: Server?) { state.withLock { $0.server = server } }
+
+    /// Whether the server stands for a key from the environment, whose scopes can't be read.
+    var usesKey: Bool {
+        get { state.withLock { $0.usesKey } }
+        set { state.withLock { $0.usesKey = newValue } }
+    }
 
     /// The scopes the kept sign-in reports. Nil reports none, as an older sign-in does.
     var keptScopes: [String]? {

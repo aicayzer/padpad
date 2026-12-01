@@ -77,6 +77,15 @@ TEST_RUNNER_MARFA_API_URL=https://marfa.example.test TEST_RUNNER_MARFA_API_KEY=.
   -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO -only-testing:PadTests/MarfaServerTests test
 ```
 
+### Running against a test server
+
+The app uses `MARFA_API_URL` and `MARFA_API_KEY` from its environment in place of a sign-in, and then never reads or writes the keychain. Launch a Debug build with both set, then choose Marfa in Files settings and enter the same address; Continue uses the key. Point it only at a throwaway test server.
+
+```sh
+MARFA_API_URL=https://marfa.example.test MARFA_API_KEY=... \
+  "<derived data>/Build/Products/Debug/PadPad Dev.app/Contents/MacOS/PadPad Dev"
+```
+
 ### Window and UI tests
 
 Window tests and UI tests take over the keyboard, mouse and windows of the session they run in, so run them only in an isolated GUI session on a machine you are not using. Each refuses to run unless the session declares itself isolated:
@@ -98,7 +107,9 @@ Screenshots attach with `deleteOnSuccess`, so a passing run keeps no images.
 
 ### Continuous integration
 
-Workflow `CI` runs on pull requests, not on pushes to `main`. A superseded run is cancelled, and a draft pull request runs the fast lanes only. The required check is **CI result**, which passes when every lane passed or was skipped by scope.
+Workflow `CI` runs on pull requests, on every push to `main`, and when started by hand (`gh workflow run CI --ref main`). On a pull request it picks its lanes by what changed, a superseded run is cancelled, and a draft runs the fast lanes only. A push to `main` and a manual run keep every lane, add the Release build, and are never cancelled. The required check is **CI result**, which passes when every lane passed or was skipped.
+
+A ready pull request that reaches the app uses three macOS runners (App and the two UI jobs), because the account runs at most five macOS jobs at once across all pull requests.
 
 | Lane | Runs when | What it does |
 | --- | --- | --- |
@@ -106,8 +117,8 @@ Workflow `CI` runs on pull requests, not on pushes to `main`. A superseded run i
 | Editor | `editor/` changed | Typecheck, test and build the editor on Linux. |
 | Scripts | `scripts/`, `ci_scripts/` or `project.yml` changed | Syntax of the release and signing scripts, and the release tag rules, on Linux. |
 | App | Anything that can change the app or the unit tests | Generated-project check, and the Native plan with window suites. |
-| Release | Anything that can change what the UI tests drive, and the pull request is not a draft | A Release build, beside the App lane, since optimizing the Marfa package's generated types alone takes over 12 minutes on the runner. |
-| ui (UIEditor), ui (UIShell), ui (UISettings) | Anything that can change what the UI tests drive, and the pull request is not a draft | One job per plan, in parallel. |
+| ui (UIEditor), ui (UISettings UIShell) | Anything that can change what the UI tests drive, and the pull request is not a draft | Two jobs in parallel. Each builds once, then runs its plans in turn. |
+| Release | Pushes to `main` and manual runs | A Release build. Optimizing the Marfa package's generated types makes it the slowest lane, so pull requests leave it out. |
 
 What each kind of change runs:
 
@@ -118,7 +129,7 @@ What each kind of change runs:
 | A new or removed unit test file, with its lines in the generated project | App |
 | `scripts/`, `ci_scripts/` | Scripts |
 | `editor/` tests (`*.test.ts`, `editor/test/`, `vitest.config.ts`) | Editor |
-| `UITests/`, the UI test plans, the app, the other editor files, `Config/`, `project.yml` | Every lane the change reaches, including Release and UI |
+| `UITests/`, the UI test plans, the app, the other editor files, `Config/`, `project.yml` | Every lane the change reaches, including UI |
 
 The UI lanes skip a change only when it cannot reach the app or the UI test bundle. The fixtures that `project.yml` lists for `PadUITests` count as UI files, a generated-project change counts as unit-test-only only when every changed line names a unit test file, and `project.yml` always runs the UI lanes. When a rule is in doubt, extend `scripts/ci-scope.test.mjs` and let the change run.
 
@@ -126,28 +137,17 @@ When the editor or the generated-project check fails on a pull request, it cance
 
 #### Run times
 
-Measured on the hosted `xcode-27` runners from the pull request runs between October 30 and November 29, 2026 (39 runs, jobs from the latest 30). Times are minutes.
+Measured on the hosted `xcode-27` runners from the green pull request run of December 1, 2026, before the UI plans were paired. Times are minutes.
 
-| Lane | Median | p90 | Queue p90 |
+| Lane | Build | Tests | Job |
 | --- | --- | --- | --- |
-| Changes, Editor | 0.1, 0.3 | 0.1, 0.3 | 0.0 |
-| App | 5.2 | 6.4 | 1.9 |
-| ui (UIEditor) | 14.2 | 16.7 | 1.9 |
-| ui (UISettings) | 11.9 | 13.4 | 0.2 |
-| ui (UIShell) | 11.3 | 13.2 | 6.0 |
+| App | 14.0 | 1.7 | 16 |
+| ui (UIEditor) | 10.6 | 13.0 | 24 |
+| ui (UISettings) | 12.3 | 10.9 | 23 |
+| ui (UIShell) | 10.0 | 10.5 | 21 |
+| Release | 21.5 to 27.4 | | 24 to 31 |
 
-A passing pull request that ran every lane took a median of 16.7 minutes and a p90 of 35.5, because the UI lanes run in parallel and a queued macOS runner adds to the slowest one.
-
-| Change | Before | After |
-| --- | --- | --- |
-| Unit tests only (new test file and its project lines) | App and three UI lanes, about 16 minutes | App only, 6 minutes |
-| `scripts/` and editor tests only | App and three UI lanes, about 16 minutes | Scripts and Editor, 29 seconds |
-| A failed editor check | Red after every macOS lane finished | Red in about 26 seconds, macOS lanes not started |
-| A stale generated project | Three UI lanes kept running for about 13 more minutes | Run stopped at about 5 minutes |
-
-The "after" figures come from throwaway pull requests against the branch that introduced these rules. Pushes to `main` run no CI.
-
-The three UI lanes are each close to the 10 minute guideline, so a change that reaches the UI waits about 14 minutes. A fourth shard, caches for build products and retries were considered and left out: the App lane is only about 5 minutes, the queue p90 is 2 minutes or less for most lanes, and no lane failed for a reason a retry would hide. Add package caching when a measured package resolve step costs more than a minute.
+Pairing UISettings and UIShell behind one build gives a job of about 33 minutes, inside its 45-minute limit, and saves two runners on every pull request. A Release build was cancelled at its old 30-minute limit on a busy runner, so it has 45. Add package caching when a measured package resolve step costs more than a minute.
 
 A failing lane uploads its logs and `.xcresult` bundles for seven days. Passing runs upload nothing.
 

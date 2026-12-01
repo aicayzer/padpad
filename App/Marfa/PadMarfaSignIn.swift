@@ -31,6 +31,9 @@ protocol PadSignIns: Sendable {
 
     /// Whether `address` answers as a Marfa that is set up, for the tick beside it while it is typed.
     func answers(at address: URL) async -> Bool
+
+    /// Whether a key from the environment stands in for every sign-in, so none is kept, started or ended.
+    var usesKey: Bool { get }
 }
 
 extension PadSignIns {
@@ -118,6 +121,8 @@ enum PadSignInOutcome: Error, Hashable, Sendable {
     case typeNotGranted
     /// The owner's approval left out these scopes, which PadPad needs.
     case scopesLeftOut([String])
+    /// `MARFA_API_URL` and `MARFA_API_KEY` stand in for a sign-in, so PadPad signs in to no other server.
+    case keyOnly
 
     init(_ error: any Error) {
         if let outcome = error as? PadSignInOutcome {
@@ -169,6 +174,7 @@ enum PadSignInOutcome: Error, Hashable, Sendable {
         case .inUse: "Another app was using the sign-in. Try again."
         case .keychain: "PadPad couldn’t keep the sign-in in your keychain."
         case .noWindow: "PadPad couldn’t show the sign-in page. Try again."
+        case .keyOnly: "PadPad is using the Marfa key it was started with, so it can’t sign in to another address."
         case .typeNotGranted: "Marfa allowed PadPad less than it needs to keep your notes. Sign in again and allow everything PadPad asks for."
         case .scopesLeftOut(let scopes):
             // The words the pads show for the same approval.
@@ -187,7 +193,8 @@ enum PadSignInOutcome: Error, Hashable, Sendable {
 struct PadNoSignInWindow: Error {}
 
 /// The package's sign-in, kept in the keychain under PadPad's bundle identifier, so PadPad Dev never reads or replaces
-/// PadPad's sign-in.
+/// PadPad's sign-in. `MARFA_API_URL` and `MARFA_API_KEY` in the environment stand in for it: the key is the sign-in for
+/// that server, no other server has one, and the keychain is never read or written.
 struct SystemPadSignIns: PadSignIns {
     static let clientName = "PadPad"
 
@@ -196,16 +203,36 @@ struct SystemPadSignIns: PadSignIns {
     let scheme: String
     let keychain: Keychain
     let anchor: @MainActor @Sendable () -> NSWindow?
+    let environment: [String: String]
 
     init(bundleIdentifier: String = Bundle.main.bundleIdentifier ?? "me.cyzr.pad",
          keychain: Keychain = .system,
+         environment: [String: String] = ProcessInfo.processInfo.environment,
          anchor: @escaping @MainActor @Sendable () -> NSWindow? = {
              NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible }
          }) {
         service = bundleIdentifier
         scheme = bundleIdentifier
         self.keychain = keychain
+        self.environment = environment
         self.anchor = anchor
+    }
+
+    /// The server the environment's key reaches, or nil when the environment names none. Throws when it names one only
+    /// in part, so a run meant to keep the keychain out never falls back to it.
+    private func keyServer() throws -> Server? {
+        try Server.fromEnvironment(environment)
+    }
+
+    var usesKey: Bool { (try? keyServer()) != nil }
+
+    private static func same(_ server: Server, _ address: URL) -> Bool {
+        func trimmed(_ url: URL) -> String {
+            var text = url.absoluteString.lowercased()
+            while text.hasSuffix("/") { text.removeLast() }
+            return text
+        }
+        return trimmed(server.url) == trimmed(address)
     }
 
     var redirectAddress: String { scheme + ":/signed-in" }
@@ -217,6 +244,7 @@ struct SystemPadSignIns: PadSignIns {
     }
 
     func server(at address: URL) throws -> Server? {
+        if let key = try keyServer() { return Self.same(key, address) ? key : nil }
         guard let credential = try authorization(for: address).credential() else { return nil }
         do {
             return try Server(url: address, credential: credential)
@@ -226,15 +254,18 @@ struct SystemPadSignIns: PadSignIns {
     }
 
     func scopes(at address: URL) throws -> [String]? {
-        try authorization(for: address).credential()?.scopes
+        if try keyServer() != nil { return nil }
+        return try authorization(for: address).credential()?.scopes
     }
 
     @MainActor func signInWithBrowser(to address: URL, scopes: [String]) async throws -> [String] {
+        if try keyServer() != nil { throw PadSignInOutcome.keyOnly }
         guard let window = anchor() else { throw PadNoSignInWindow() }
         return try await authorization(for: address, scopes: scopes).signIn(presentingFrom: window).scopesLeftOut
     }
 
     func startCodeSignIn(to address: URL, scopes: [String]) async throws -> PadCodeSignIn {
+        if try keyServer() != nil { throw PadSignInOutcome.keyOnly }
         let started = try await authorization(for: address, scopes: scopes).startDeviceSignIn()
         return PadCodeSignIn(code: started.userCode, address: started.verificationURL,
                              completeAddress: started.verificationURLComplete, expiresAt: started.expiresAt,
@@ -242,7 +273,8 @@ struct SystemPadSignIns: PadSignIns {
     }
 
     func signOut(of address: URL) async throws -> SignOutOutcome {
-        try await authorization(for: address).signOut()
+        if try keyServer() != nil { return .nothingKept }
+        return try await authorization(for: address).signOut()
     }
 
     func name(at address: URL) async -> String? {

@@ -2,10 +2,13 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
-# A new push replaces the previous run of the same pull request. Manual runs never cancel.
+# A new push replaces the previous run of the same pull request. Runs on main and manual runs never cancel, and
+# run every lane, so nothing that reaches main goes untested.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -98,7 +101,8 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     # GitHub-hosted macOS 27 image: actions/runner-images issue 14404.
     runs-on: xcode-27
-    timeout-minutes: 20
+    # Build and test take about 16 minutes.
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: write
@@ -148,14 +152,14 @@ jobs:
             build.log
             build/*.xcresult
 
-  # Whole-module optimization of the Marfa package's generated types takes over 12 minutes here, so the Release
-  # build runs beside the App lane instead of after it, only when the app can change and the pull request is ready.
+  # Optimizing the Marfa package's generated types makes the Release build take 21 to 28 minutes, so it runs on main
+  # and by hand only, beside the other lanes. Pull requests leave it out.
   release:
     name: Release
     needs: changes
-    if: needs.changes.outputs.ui == 'true' && github.event.pull_request.draft != true
+    if: github.event_name != 'pull_request'
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Verify toolchain
@@ -181,17 +185,18 @@ jobs:
           retention-days: 7
           path: build.log
 
-  # A skipped matrix job shows under its plain id, without a plan, so the job has no name of its own.
+  # A skipped matrix job shows under its plain id, without its plans, so the job has no name of its own. Each job
+  # builds once and runs its plans in turn: the build takes 10 to 12 minutes, UIEditor 13, UISettings 11, UIShell 11.
   ui:
     needs: changes
     # Draft pull requests run the fast lanes only.
     if: needs.changes.outputs.ui == 'true' && github.event.pull_request.draft != true
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        plan: [UIEditor, UIShell, UISettings]
+        plans: [UIEditor, UISettings UIShell]
     steps:
       - uses: actions/checkout@v7
       - name: Verify toolchain
@@ -205,20 +210,27 @@ jobs:
         with:
           package_json_file: editor/package.json
       # The runner is a disposable GUI session, which the UI tests require.
-      - name: Test ${{ matrix.plan }}
+      - name: Test ${{ matrix.plans }}
         env:
           TEST_RUNNER_PAD_UI_TESTS: '1'
+          PLANS: ${{ matrix.plans }}
         run: |
           set -o pipefail
           sudo /usr/sbin/DevToolsSecurity -enable
-          xcodebuild -project Pad.xcodeproj -scheme 'Pad UI Tests' -testPlan ${{ matrix.plan }} -configuration Debug \
-            -destination 'platform=macOS' -derivedDataPath build/UI \
-            -resultBundlePath build/${{ matrix.plan }}.xcresult -parallel-testing-enabled NO \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= test | tee build.log
+          settings=(-project Pad.xcodeproj -scheme 'Pad UI Tests' -configuration Debug -destination 'platform=macOS'
+            -derivedDataPath build/UI CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=-
+            DEVELOPMENT_TEAM=)
+          xcodebuild "${settings[@]}" build-for-testing | tee build.log
+          status=0
+          for plan in $PLANS; do
+            xcodebuild "${settings[@]}" -testPlan "$plan" -resultBundlePath "build/$plan.xcresult" \
+              -parallel-testing-enabled NO test-without-building | tee -a build.log || status=1
+          done
+          exit $status
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: failure() || cancelled()
         with:
-          name: ui-results-${{ matrix.plan }}
+          name: ui-results-${{ strategy.job-index }}
           retention-days: 7
           path: |
             build.log

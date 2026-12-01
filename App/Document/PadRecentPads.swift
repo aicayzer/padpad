@@ -153,9 +153,14 @@ enum PadHistory {
                                                timeZone: calendar.timeZone))
     }
 
-    static func time(of date: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar,
-                                        timeZone: calendar.timeZone))
+    /// Where the History list sits in a window of `size` whose toolbar is `toolbar` points tall: the right-hand part,
+    /// from 60 to 95 percent of the width, from just below the toolbar to at most 80 percent of the height. It never
+    /// reaches past the window's right edge.
+    static func listFrame(in size: CGSize, toolbar: CGFloat) -> CGRect {
+        let left = (size.width * 0.6).rounded()
+        let right = min(size.width, (size.width * 0.95).rounded())
+        let top = toolbar + 2
+        return CGRect(x: left, y: top, width: max(0, right - left), height: max(0, size.height * 0.8 - top))
     }
 }
 
@@ -186,7 +191,7 @@ extension PadWorkspace {
         }
         let line = (note.body ?? "").split(whereSeparator: \.isNewline).lazy
             .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
-        return line.map { String($0.prefix(80)) } ?? "Untitled"
+        return line.map { PadDocument.shownTitle(String($0)) } ?? "Untitled"
     }
 
     /// Opens a recent pad the way opening a file does: in its own window, leaving the quick pad's text alone.

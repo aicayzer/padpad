@@ -30,37 +30,42 @@ struct PadHistoryList: View {
     let open: () -> Void
     let close: () -> Void
     @State private var contentHeight: CGFloat = 0
+    private static let lastItemHeight: CGFloat = 34
     @State private var escape: Any?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(PadHistory.groups(of: items)) { group in
-                    Text(group.title)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.top, 8)
-                        .padding(.bottom, 2)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(group.items) { item in
-                        PadHistoryRow(title: item.name, isCurrent: item.isCurrent) {
-                            close()
-                            if !item.isCurrent { item.open() }
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(PadHistory.groups(of: items)) { group in
+                        Text(group.title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 8)
+                            .padding(.bottom, 2)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(group.items) { item in
+                            PadHistoryRow(title: item.name, isCurrent: item.isCurrent) {
+                                close()
+                                if !item.isCurrent { item.open() }
+                            }
                         }
                     }
                 }
-                PadHistoryRow(title: openTitle, detail: openShortcut) {
-                    close()
-                    open()
-                }
-                .padding(.top, items.isEmpty ? 0 : 8)
+                .padding([.horizontal, .top], 5)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // The last item stays in view below the list however long it grows.
+            .frame(height: items.isEmpty ? 0 : min(contentHeight, max(0, maxHeight - Self.lastItemHeight)))
+            PadHistoryRow(title: openTitle, detail: openShortcut) {
+                close()
+                open()
             }
             .padding(5)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            .frame(height: Self.lastItemHeight)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(max(contentHeight, 1), maxHeight))
         .background(.regularMaterial, in: .rect(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator, lineWidth: 0.5))
         .shadow(color: .black.opacity(0.18), radius: 10, y: 4)

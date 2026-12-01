@@ -879,18 +879,46 @@ final class Walk {
             }) {
                 return "the pad counts its text as safe in Marfa but \(word) is only in a write Marfa didn’t take"
             }
+            // Another device may have renamed the item since Marfa took the pad's title, which leaves nothing lost.
+            if !pad.marfaTitle.isEmpty, !(pending + taken()).contains(pad.marfaTitle) {
+                return "the pad counts its title “\(pad.marfaTitle)” as safe in Marfa but only a write Marfa didn’t take holds it"
+            }
         }
         return nil
     }
 
-    /// The text of writes that may still reach the server: unanswered, or held back by something other than a failure.
-    private func unsettled() -> [String] {
+    /// The text of the pad's writes Marfa took.
+    private func taken() -> [String] {
         fixture.fake.writes.filter { write in
+            guard !server.isForeign(write.id) else { return false }
             switch write.verdict {
-            case nil, .blocked(.credentialRefused, _)?: true
-            default: false
+            case .accepted?, .merged?, .conflicted(_?, _, _)?: return true
+            default: return false
             }
         }.flatMap { write in
+            (write.body["properties"]?.object?.members ?? []).compactMap(\.value.string)
+        }
+    }
+
+    /// The text of writes that may still reach the server: unanswered, or held back by something other than a failure,
+    /// not let go, and not waiting on a write that won't reach it.
+    private func unsettled() -> [String] {
+        let settled = fixture.library.settings.settledWrites
+        var stopped = Set<String>()
+        var pending: [QueuedWrite] = []
+        for write in fixture.fake.writes {
+            if PadMarfaFailure(write.verdict) != nil || !stopped.isDisjoint(with: write.dependsOn) {
+                stopped.insert(write.id)
+                continue
+            }
+            switch write.verdict {
+            case nil, .blocked(.credentialRefused, _)?:
+                if !settled.contains(write.id) { pending.append(write) }
+            default:
+                break
+            }
+        }
+        return pending.flatMap { write in
             (write.body["properties"]?.object?.members ?? []).compactMap(\.value.string)
         }
     }

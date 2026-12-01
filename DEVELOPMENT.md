@@ -8,6 +8,13 @@ PadPad is a native SwiftUI/AppKit app with an offline InkKit editor for Markdown
 - XcodeGen
 - Node.js and pnpm
 
+## Packages
+
+- `InkKitRTF` converts RTF. Keep it at the same version as `@withmarfa/inkkit` in `editor/package.json`.
+- `Marfa` is the `marfa-swift` package that saves notes to a Marfa and keeps drafts there. It is pinned to an exact version in `project.yml`, because the package speaks one Marfa contract, and PadPad and a server on another contract show a message asking for an update until one of them updates. Its core ships for Apple silicon only, so the app excludes `x86_64`.
+
+To adopt a new version of either package, change its pin in `project.yml`, run `xcodegen generate`, and commit `project.yml`, the generated project and `Pad.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` together.
+
 ## Build
 
 The committed Xcode project is generated from `project.yml`. After changing project configuration, regenerate it with:
@@ -57,7 +64,7 @@ A unit test never sleeps for a fixed time. To wait for something to happen, such
 
 ### Marfa server test
 
-`MarfaServerTests` runs the quick pad against a real Marfa server through the real working copy: it creates a pad in the feed, updates it, saves it to the library, reads it back, then queues an edit while the server is out of reach and drains it when the server returns. It reports as skipped unless the test process has a server address and an API key:
+`MarfaServerTests` runs the quick pad against a real Marfa server through the real working copy, with Save to set to Marfa and Drafts set to Feed: it creates a pad in the feed, updates it, saves it to the library, reads it back, then queues an edit while the server is out of reach and drains it when the server returns. It reports as skipped unless the test process has a server address and an API key:
 
 - `TEST_RUNNER_MARFA_API_URL` is the server's address.
 - `TEST_RUNNER_MARFA_API_KEY` is an API key for it that can write `core.note`.
@@ -140,7 +147,7 @@ A passing pull request that ran every lane took a median of 16.7 minutes and a p
 
 The "after" figures come from throwaway pull requests against the branch that introduced these rules. Pushes to `main` run no CI.
 
-The three UI lanes are each close to the 10 minute guideline, so a change that reaches the UI waits about 14 minutes. A fourth shard, caches for build products and retries were considered and left out: the App lane is only about 5 minutes, the queue p90 is 2 minutes or less for most lanes, and no lane failed for a reason a retry would hide. Add package caching when the Marfa Swift package becomes a dependency and a measured resolve step costs more than a minute.
+The three UI lanes are each close to the 10 minute guideline, so a change that reaches the UI waits about 14 minutes. A fourth shard, caches for build products and retries were considered and left out: the App lane is only about 5 minutes, the queue p90 is 2 minutes or less for most lanes, and no lane failed for a reason a retry would hide. Add package caching when a measured package resolve step costs more than a minute.
 
 A failing lane uploads its logs and `.xcresult` bundles for seven days. Passing runs upload nothing.
 

@@ -346,6 +346,8 @@ final class PadMarfaLibrary {
     private(set) var scopesLeftOut: [String] = []
     /// Whether a hydration finished since the copy opened. Until then the copy may not know the pads' type yet.
     private(set) var hasHydrated = false
+    /// The types Save as offers, read from the copy when it opens and after each hydration. Empty while it is closed.
+    private(set) var noteTypeChoices: [ItemType] = []
 
     /// Called with every change the copy tells, after the library handled it.
     @ObservationIgnored var onChange: (@MainActor (Change) -> Void)?
@@ -720,6 +722,7 @@ final class PadMarfaLibrary {
     /// `setAside` is set when the copy opened on a store made by setting a damaged one aside.
     private func didOpen(_ copy: WorkingCopy, setAside: Bool?) {
         self.copy = copy
+        refreshNoteTypes()
         let changes = copy.changes()
         let updates = copy.updates()
         following = [
@@ -760,6 +763,9 @@ final class PadMarfaLibrary {
             if !settings.settledWrites.isEmpty { recoverSoon() }
         case .refreshed(.hydrated):
             hasHydrated = true
+            refreshNoteTypes()
+        case .refreshed(.catalog):
+            refreshNoteTypes()
         default:
             break
         }
@@ -851,6 +857,7 @@ final class PadMarfaLibrary {
     /// another instance otherwise, which PadPad shows as not taken.
     private func hydrated(_ copy: WorkingCopy) {
         hasHydrated = true
+        refreshNoteTypes()
         hydrationFailures = 0
         guard self.copy === copy else { return }
         // Said again, since a failed hydration may have replaced the message.
@@ -1360,10 +1367,13 @@ final class PadMarfaLibrary {
         if settings.isOn, copy != nil || opening != nil { await restart() }
     }
 
-    /// The types a note can be saved as: those the copy knows that have a body field, by label.
-    func noteTypes() async -> [ItemType] {
-        guard let copy = await workingCopy(), let types = try? await copy.catalog.itemTypes() else { return [] }
-        return Self.noteTypes(in: types)
+    /// Reads the types a note can be saved as from the open copy: those it knows that have a body field, by label.
+    private func refreshNoteTypes() {
+        guard let copy else { return }
+        Task { [weak self] in
+            guard let types = try? await copy.catalog.itemTypes(), let self, self.copy === copy else { return }
+            self.noteTypeChoices = Self.noteTypes(in: types)
+        }
     }
 
     /// The types among `types` that have a body field, so a note's text has somewhere to go, by label.
@@ -1469,6 +1479,7 @@ final class PadMarfaLibrary {
         notesRefresh?.cancel()
         notesRefresh = nil
         recentNotes = []
+        noteTypeChoices = []
         if let copy { await closer(copy) }
     }
 }

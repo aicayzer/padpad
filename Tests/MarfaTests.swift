@@ -728,6 +728,19 @@ import Testing
         #expect(PadMarfaLibrary.noteTypes(in: types).map(\.id) == ["acme.journal", "core.note"])
     }
 
+    /// Save as lists the types the copy knows once it opens and again after each hydration, without Settings asking,
+    /// so a Files tab already showing when the sign-in finishes isn't left with the chosen type alone. Signing out
+    /// empties it.
+    @Test func saveAsFollowsTheCopyWithoutBeingAsked() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let library = fixture.library
+        try await waitUntil("Save as to list the copy's types") { library.noteTypeChoices.map(\.id).contains("core.note") }
+        #expect(library.noteTypeChoices.allSatisfy { $0.bodyField != nil })
+        #expect(await library.signOut { _ in true } == .signedOut)
+        #expect(library.noteTypeChoices.isEmpty)
+    }
+
     @Test func tagsAreTrimmedAndKeptOnce() throws {
         let defaults = try #require(UserDefaults(suiteName: "pad-marfa-tags-\(UUID().uuidString)"))
         let settings = PadMarfaSettings(defaults: defaults)

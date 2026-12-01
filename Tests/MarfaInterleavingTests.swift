@@ -6,8 +6,8 @@ import Testing
 @testable import Pad
 
 /// Replays seeded random walks of what a person, another device and the server can do, and checks after every step
-/// that PadPad lost no typed text, overwrote no other device's change, and never says a pad is kept while its text
-/// is only in a write Marfa didn't take.
+/// that PadPad lost no typed text, overwrote no other device's change, sent no text the person discarded, queued no
+/// write on opening a note, and never says a pad is kept while its text is only in a write Marfa didn't take.
 @MainActor
 @Suite struct MarfaInterleavingTests {
     static let length = 12
@@ -25,6 +25,18 @@ import Testing
 
     @Test func everyWalkKeepsTypedTextAndOtherDevicesChanges() async throws {
         var tally = WalkTally()
+        // Floors that depend on a step the walk can skip as not possible start from a fixed walk, so they hold on every
+        // seed: here, Marfa answering while a send reads the queue.
+        do {
+            let walk = try await Walk()
+            defer { walk.cleanUp() }
+            let named = Self.queueReadWalk.map(\.rawValue).joined(separator: ", ")
+            if let failure = try await walk.run(Self.queueReadWalk) {
+                Issue.record("The fixed queue-read walk failed: \(failure)\nSteps: \(named)")
+                return
+            }
+            tally.add(walk)
+        }
         for seed in Self.seeds {
             var random = SeededRandom(seed: seed)
             var seedTally = WalkTally()
@@ -34,8 +46,8 @@ import Testing
                 let steps = start + (0..<Self.length).map { _ in WalkStep.pick(using: &random) }
                 let walk = try await Walk()
                 defer { walk.cleanUp() }
+                let named = steps.map(\.rawValue).joined(separator: ", ")
                 if let failure = try await walk.run(steps) {
-                    let named = steps.map(\.rawValue).joined(separator: ", ")
                     Issue.record("Walk \(index) from seed \(seed) failed: \(failure)\nSteps: \(named)")
                     return
                 }
@@ -58,8 +70,16 @@ import Testing
         #expect(tally.lateReads > 0)
         #expect(tally.answeredDuringQueueRead > 0)
         #expect(tally.answeredDuringWrite > 0)
+        #expect(tally.draftChoices > 0)
+        #expect(tally.notesOpened > 0)
+        #expect(tally.broughtForward > 0)
+        #expect(tally.discards > 0)
+        #expect(tally.verdicts["keySpent", default: 0] > 0)
         #expect(tally.unmodeled * 4 < Self.seeds.count * Self.walks, "too few walks reach the end the fake can model")
     }
+
+    /// The walk the floor on answers during a queue read starts from: Marfa refuses an edit while a send reads the queue.
+    nonisolated static let queueReadWalk: [WalkStep] = [.typeBelow, .pause, .take, .typeBelow, .pause, .queueRefused, .clear]
 
     /// Walks that reach each way PadPad once broke a promise.
     nonisolated static let known: [[WalkStep]] = [
@@ -112,6 +132,59 @@ import Testing
         // Another device changes a copy PadPad reads late, and the person saves the refused pad.
         [.typeBelow, .pause, .take, .conflictRefused, .take, .rename, .pause, .block, .pause, .editBody, .type, .readCopy,
          .block, .typeBelow, .save],
+        // Drafts stay on this Mac: the draft clears as a local draft does, or Save sends it to the Saved place.
+        [.keepDrafts, .typeBelow, .pause, .clear],
+        [.keepDrafts, .typeBelow, .save, .take, .typeBelow, .pause, .take, .clear],
+        [.keepDrafts, .typeBelow, .save, .refuse, .clear],
+        // A pad Marfa holds goes on in its item after Drafts changes, and choosing Feed sends a local draft.
+        [.typeBelow, .pause, .take, .keepDrafts, .typeBelow, .pause, .take, .clear],
+        [.keepDrafts, .typeBelow, .sendDrafts, .pause, .take],
+        [.keepDrafts, .typeBelow, .off, .clear, .on],
+        // Off and on again return Drafts to the choice before, whichever it was.
+        [.libraryDrafts, .typeBelow, .pause, .take, .off, .on, .typeBelow, .pause, .take],
+        [.keepDrafts, .typeBelow, .save, .take, .off, .typeBelow, .on, .pause, .take, .clear],
+        [.savedFeed, .keepDrafts, .typeBelow, .save, .take, .libraryDrafts, .typeBelow, .pause, .take],
+        // Opening the quick pad's own note brings the quick pad forward instead of a second pad.
+        [.typeBelow, .pause, .take, .openNote, .typeBelow, .pause, .take],
+        // A window shows the copy a conflict made before the quick pad reads it, so the quick pad starts a new item.
+        [.typeBelow, .pause, .take, .conflictRefused, .openNote, .typeNote, .readCopy, .pause, .take],
+        // A note window opens on the item a conflict left, whose copy shows the other device's text and not the write
+        // that conflicted, and typing there keeps the other device's change.
+        [.typeBelow, .pause, .take, .type, .conflictRefused, .off, .typeNote, .on, .saveAs, .openNote, .pause, .typeNote,
+         .type, .pause, .take],
+        // A note window opened on the quick pad's earlier item, typed in on both sides, around Off and on again.
+        [.typeBelow, .pause, .take, .newDraft, .typeBelow, .type, .pause, .take, .openNote, .typeNote, .typeBelow,
+         .pause, .take, .off, .typeNote, .on, .pause, .take],
+        // A note window Marfa refuses, and one saved as a file while Marfa is off, after which the note opens again.
+        [.typeBelow, .pause, .take, .newDraft, .typeBelow, .type, .pause, .take, .openNote, .typeNote, .pause, .refuse,
+         .clear],
+        [.typeBelow, .pause, .take, .newDraft, .typeBelow, .type, .pause, .take, .openNote, .typeNote, .off, .saveDrafts,
+         .on, .openNote, .typeNote, .pause, .take],
+        // A note window opens on an item whose copy shows text Marfa refused, after the quick pad cleared.
+        [.typeBelow, .pause, .take, .type, .sendDrafts, .sendCleared, .rename, .typeNote, .type, .sendRefusedCleared,
+         .type, .openNote, .savedFeed, .writeAnswered, .on],
+        // Another device's note opens in a window, is typed in on both sides, and survives Off and a conflict.
+        [.noteElsewhere, .openNote, .typeNote, .pause, .take, .typeBelow, .pause, .take, .openNote, .typeNote, .off,
+         .on, .pause, .take],
+        [.typeBelow, .pause, .take, .noteElsewhere, .openNote, .typeNote, .pause, .refuse, .typeNote, .pause, .take],
+        // A note window opens on an item whose copy shows writes Marfa gave up on or refused, after another device
+        // changed it, and sends nothing.
+        [.typeBelow, .pause, .take, .take, .editBody, .type, .dead, .type, .sendDrafts, .editBody, .editBody, .rename,
+         .block, .newDraft, .openNote],
+        [.typeBelow, .pause, .take, .type, .queueRefused, .libraryDrafts, .take, .editBody, .typeNote, .openNote, .clear,
+         .libraryDrafts, .openNote, .take, .savedFeed],
+        // The person discards text Marfa gave up on, then opens the note, whose copy still shows it. Opening sends
+        // nothing; typing in the window makes the text the person's again.
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .dead, .discard, .openNote, .pause, .take, .clear],
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .dead, .discard, .openNote, .typeNote, .pause, .take],
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .block, .discard, .openNote, .typeNote, .pause, .take],
+        // The person discards text Marfa held back for a spent key, and opens the note, which sends nothing.
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .keySpent, .discard, .openNote, .pause, .take, .clear],
+        // The same, and the person types in the note window, which sends none of the discarded text.
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .keySpent, .discard, .openNote, .typeNote, .pause, .take],
+        // The person discards text Marfa refused, and opens the note offline while another device renames it.
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .refuse, .discard, .openNote, .rename, .take],
+        [.typeBelow, .pause, .take, .typeBelow, .pause, .newDraft, .openNote, .take, .typeNote, .pause, .take],
     ]
 
     @Test(arguments: known) func aKnownWalkKeepsItsPromises(_ steps: [WalkStep]) async throws {
@@ -126,8 +199,12 @@ import Testing
 enum WalkStep: String, CaseIterable {
     case type, typeBelow, pause
     case take, refuse, block, dead
+    /// Marfa holds the pad's writes back because the key that sent them is spent, so they can't be sent again safely.
+    case keySpent
     case editBody, rename
     case clear, newDraft, save, saveAs, saveDrafts, quit, off, on
+    /// The person starts a new draft and discards the quick pad's text when asked.
+    case discard
     /// Marfa takes or refuses the pad's earlier writes while a send, typed or saved, waits on its read of the item.
     case sendTaken, sendRefused, saveRefused
     /// The draft's time away ends while a send waits on its read, after the person took back what it carries.
@@ -143,12 +220,27 @@ enum WalkStep: String, CaseIterable {
     case queueRefused
     /// Marfa answers the pad's writes, the one just queued among them, before the pad learns of that write.
     case writeAnswered
+    /// The person sets Drafts to Keep until cleared, so a new draft stays on this Mac until Save sends it.
+    case keepDrafts
+    /// The person sets Drafts back to Feed, so a draft kept on this Mac goes to Marfa.
+    case sendDrafts
+    /// The person sets Drafts to Library.
+    case libraryDrafts
+    /// The person switches Saved between Library and Feed.
+    case savedFeed
+    /// The person opens a note from History or All Notes: the quick pad's own item, one it left for a conflict copy,
+    /// or any other note the server holds.
+    case openNote
+    /// The person types in the last note window opened.
+    case typeNote
+    /// Another device makes a note, which PadPad can then open.
+    case noteElsewhere
 
     var weight: Int {
         switch self {
         case .type, .pause, .take: 6
-        case .typeBelow, .editBody, .rename: 4
-        case .saveAs, .sendTaken, .sendRefused, .saveRefused, .sendCleared, .sendRefusedCleared: 1
+        case .typeBelow, .editBody, .rename, .typeNote: 4
+        case .saveAs, .sendTaken, .sendRefused, .saveRefused, .sendCleared, .sendRefusedCleared, .keySpent: 1
         case .queueRefused, .writeAnswered: 1
         default: 2
         }
@@ -192,6 +284,10 @@ struct WalkTally: CustomStringConvertible {
     var lateReads = 0
     var answeredDuringQueueRead = 0
     var answeredDuringWrite = 0
+    var draftChoices = 0
+    var notesOpened = 0
+    var broughtForward = 0
+    var discards = 0
     /// Walks that stopped where the fake can't follow the core.
     var unmodeled = 0
     var verdicts: [String: Int] = [:]
@@ -209,6 +305,10 @@ struct WalkTally: CustomStringConvertible {
         lateReads += walk.lateReads
         answeredDuringQueueRead += walk.answeredDuringQueueRead
         answeredDuringWrite += walk.answeredDuringWrite
+        draftChoices += walk.draftChoices
+        notesOpened += walk.notesOpened
+        broughtForward += walk.broughtForward
+        discards += walk.discards
         for (name, count) in walk.server.verdictCounts { verdicts[name, default: 0] += count }
     }
 
@@ -225,6 +325,10 @@ struct WalkTally: CustomStringConvertible {
         lateReads += other.lateReads
         answeredDuringQueueRead += other.answeredDuringQueueRead
         answeredDuringWrite += other.answeredDuringWrite
+        draftChoices += other.draftChoices
+        notesOpened += other.notesOpened
+        broughtForward += other.broughtForward
+        discards += other.discards
         unmodeled += other.unmodeled
         verdicts.merge(other.verdicts, uniquingKeysWith: +)
     }
@@ -237,6 +341,8 @@ struct WalkTally: CustomStringConvertible {
             + "\(answeredDuringQueueRead) answers while a send read the queue, "
             + "\(answeredDuringWrite) answers before the pad learned of its write, "
             + "\(lateCopies) conflict copies read late (\(lateReads) late reads), "
+            + "\(draftChoices) Drafts choices, \(notesOpened) note windows opened, "
+            + "\(broughtForward) opens that brought a linked pad forward, \(discards) discards, "
             + "\(recovered) drafts shown again, \(unmodeled) walks stopped where the fake can't follow the core; "
             + "PadPad's writes answered: \(answers)"
     }
@@ -245,7 +351,7 @@ struct WalkTally: CustomStringConvertible {
 /// Stands in for the server: judges each write field by field against the version it was based on, as Marfa merges,
 /// and holds what the server took. Another device's writes are always taken; PadPad's get the walk's outcome.
 final class ModelServer: Sendable {
-    enum Outcome: Sendable { case take, hold, refuse, block, dead }
+    enum Outcome: Sendable { case take, hold, refuse, block, keySpent, dead }
 
     struct Row: Sendable {
         var version: Int
@@ -308,6 +414,9 @@ final class ModelServer: Sendable {
                 case .block:
                     held.verdictCounts["blocked", default: 0] += 1
                     return .blocked(reason: .failingAlone)
+                case .keySpent:
+                    held.verdictCounts["keySpent", default: 0] += 1
+                    return .blocked(reason: .keySpent)
                 case .dead:
                     held.verdictCounts["dead", default: 0] += 1
                     return .dead
@@ -344,10 +453,11 @@ final class ModelServer: Sendable {
             let base = write.baseVersion.map { Int($0) } ?? row.version
             let read = row.history[base] ?? row.fields
             let current = row.fields
-            // The fields this write changes against what it read, and those someone else changed since.
+            // The fields this write changes against what it read, and those someone else changed since. Both sides
+            // moving a field collide, even to the same value.
             let changes = properties.filter { (read[$0.key] ?? "") != $0.value }
             let moved = Set(current.keys).union(read.keys).filter { (read[$0] ?? "") != (current[$0] ?? "") }
-            let clashing = changes.filter { moved.contains($0.key) && (current[$0.key] ?? "") != $0.value }
+            let clashing = changes.filter { moved.contains($0.key) }
             if !clashing.isEmpty {
                 held.conflicts[write.id] = current.merging(properties) { $1 }.filter { !$0.value.isEmpty }
                 return nil
@@ -390,6 +500,14 @@ final class Walk {
     private(set) var lateReads = 0
     private(set) var answeredDuringQueueRead = 0
     private(set) var answeredDuringWrite = 0
+    private(set) var draftChoices = 0
+    private(set) var notesOpened = 0
+    private(set) var broughtForward = 0
+    private(set) var discards = 0
+    /// Words the person discarded, which must never reach the server.
+    private var discarded: [String] = []
+    /// The Drafts choice before Off, which On returns to.
+    private var setupBeforeOff: MarfaSetup = .feed
     /// A promise broken in the middle of a step, which the next check reports.
     private var broken: String?
     /// Why the walk stopped early: the fake refused a drain it can't answer as the core does, such as a conflict whose
@@ -397,7 +515,7 @@ final class Walk {
     private(set) var unmodeled: String?
 
     init() async throws {
-        fixture = try await MarfaFixture(destination: .feed, reopens: true)
+        fixture = try await MarfaFixture(setup: .feed, reopens: true)
         fixtures = [fixture]
         let server = server
         fixture.fake.verdict = { server.verdict(for: $0) }
@@ -441,7 +559,9 @@ final class Walk {
     }
 
     private var pad: PadDocument { fixture.pad }
-    private var isOff: Bool { fixture.settings.destination == .off }
+    private var isOff: Bool { fixture.settings.setup == .off }
+    /// The note windows this launch opened.
+    private var noteWindows: [PadDocument] { fixture.workspace.documents.filter { $0.marfa != nil } }
 
     /// Whether moving away from the quick pad would ask the person, which a test can't answer. A pad kept in Marfa
     /// sends first, which it can't while Marfa refused it, its item is gone, or it waits to read Marfa's copy.
@@ -474,11 +594,13 @@ final class Walk {
                 pad.text += " " + word
             }
         case .pause:
-            guard fixture.pause.isWaiting else { return false }
-            fixture.pause.fire()
+            let waiting = ([fixture.pause] + noteWindows.compactMap { $0.marfaPause as? ManualPause }).filter(\.isWaiting)
+            guard !waiting.isEmpty else { return false }
+            for pause in waiting { pause.fire() }
         case .take: try await drain(.take)
         case .refuse: try await drain(.refuse)
         case .block: try await drain(.block)
+        case .keySpent: try await drain(.keySpent)
         case .dead: try await drain(.dead)
         case .editBody, .rename:
             return try await writeElsewhere(renaming: step == .rename)
@@ -561,8 +683,10 @@ final class Walk {
             guard !padWouldAsk else { return false }
             pad.newFile(now: clock)
             try await waitUntil("the new draft to start") { [pad] in !pad.isBusy }
+        case .discard:
+            return try await discard()
         case .save:
-            if pad.keepsInMarfa {
+            if pad.keepsInMarfa || pad.savesToMarfa {
                 guard pad.marfaLink != nil || pad.isDirty else { return false }
                 await pad.saveToMarfa()
             } else {
@@ -580,7 +704,7 @@ final class Walk {
             guard !padWouldAsk, !fixture.workspace.documents.contains(where: \.isDirty) else { return false }
             guard await fixture.workspace.prepareToTerminate() else { return false }
             recoveredDrafts += fixture.recovered.count
-            fixture = try await MarfaFixture(destination: fixture.settings.destination, reopens: true,
+            fixture = try await MarfaFixture(setup: fixture.settings.setup, reopens: true,
                                              relaunching: fixture)
             fixtures.append(fixture)
             relaunches += 1
@@ -588,13 +712,45 @@ final class Walk {
             await fixture.library.keptWritesDrained()
         case .off:
             guard !isOff else { return false }
-            fixture.settings.destination = .off
+            setupBeforeOff = fixture.settings.setup
+            fixture.settings.setup = .off
             try await waitUntil("the copy to close") { [fixture] in fixture.library.copy == nil }
             await fixture.library.switching?.value
             await fixture.library.keptWritesDrained()
+        case .keepDrafts:
+            guard [.feed, .library].contains(fixture.settings.setup) else { return false }
+            fixture.settings.setup = .untilCleared
+            draftChoices += 1
+        case .sendDrafts:
+            guard [.untilCleared, .library].contains(fixture.settings.setup) else { return false }
+            fixture.settings.setup = .feed
+            draftChoices += 1
+        case .libraryDrafts:
+            guard [.feed, .untilCleared].contains(fixture.settings.setup) else { return false }
+            fixture.settings.setup = .library
+            draftChoices += 1
+        case .savedFeed:
+            fixture.settings.saved = fixture.settings.saved == .library ? .feed : .library
+            draftChoices += 1
+        case .openNote:
+            return try await openNote()
+        case .noteElsewhere:
+            guard fixture.library.copy != nil else { return false }
+            let word = token("o")
+            let write = try await fixture.fake.copy.items.create(
+                Draft(type: "core.note", properties: ["title": "Elsewhere", "body": .string("Note\n\(word)")], tier: .library))
+            server.markForeign(write.id)
+            pendingTheirs[write.id] = word
+            elsewhere += 1
+            try await drain(.hold)
+        case .typeNote:
+            guard let window = noteWindows.last, !window.isBusy else { return false }
+            let word = token("t")
+            typed.append(word)
+            window.text += window.text.isEmpty ? "Trip\n\(word)" : "\n\(word)"
         case .on:
             guard isOff else { return false }
-            fixture.settings.destination = .feed
+            fixture.settings.setup = setupBeforeOff
             try await waitUntil("the copy to hydrate") { [fixture] in
                 fixture.library.copy != nil && fixture.library.hasHydrated
             }
@@ -602,6 +758,75 @@ final class Walk {
         }
         try await quiesce()
         return true
+    }
+
+    /// Opens one of the notes PadPad knows, picked from the order their items were first written, so a walk replays.
+    /// A note another pad holds must bring that pad forward; any other opens in a window of its own.
+    private func openNote() async throws -> Bool {
+        guard fixture.settings.isOn, fixture.library.copy != nil, fixture.library.hasHydrated else { return false }
+        var candidates: [String] = []
+        for id in fixture.fake.writes.compactMap(\.itemId) where !candidates.contains(id) {
+            if server.row(id) != nil || pad.linkedMarfaNotes.contains(id) { candidates.append(id) }
+        }
+        guard !candidates.isEmpty else { return false }
+        let id = candidates[nextToken % candidates.count]
+        nextToken += 1
+        let linked = fixture.workspace.marfaDocuments.first { $0.linkedMarfaNotes.contains(id) }
+        let before = fixture.workspace.documents.map(ObjectIdentifier.init)
+        let queuedBefore = Set(fixture.fake.writes.map(\.id))
+        await fixture.workspace.openNote(id)
+        let opened = fixture.workspace.documents.filter { !before.contains(ObjectIdentifier($0)) }
+        await idle()
+        // Opening a note is read-only.
+        if let write = fixture.fake.writes.first(where: { !queuedBefore.contains($0.id) }) {
+            broken = broken ?? "opening \(id) queued \(write.kind) \(write.id)"
+        }
+        if linked != nil {
+            guard opened.isEmpty else {
+                broken = broken ?? "opening \(id), which a pad holds, opened another window"
+                return true
+            }
+            broughtForward += 1
+        }
+        for window in opened {
+            window.marfaPause = ManualPause()
+            window.resolveUnsavedChanges = { [weak self, weak window] in
+                self?.broken = self?.broken ?? "the note window asked what to do with “\(window?.text ?? "")”"
+                return .cancel
+            }
+            notesOpened += 1
+        }
+        try await quiesce()
+        return true
+    }
+
+    /// Starts a new draft and discards the quick pad's text, which only a question lets go.
+    private func discard() async throws -> Bool {
+        guard padWouldAsk else { return false }
+        let shown = pad.text
+        pad.resolveUnsavedChanges = { .discard }
+        pad.newFile(now: clock)
+        try await waitUntil("the new draft to start") { [pad] in !pad.isBusy }
+        watchQuestions()
+        try await quiesce()
+        // What still reaches the server, or the person, isn't discarded: text an unanswered write carries, or a draft,
+        // window or file shows.
+        let kept = server.texts + unsettled() + local()
+        let gone = typed.filter { word in shown.contains(word) && !kept.contains { $0.contains(word) } }
+        typed.removeAll { gone.contains($0) }
+        discarded += gone
+        discards += 1
+        return true
+    }
+
+    /// Waits until every step any pad queued for Marfa has finished.
+    private func idle() async {
+        while true {
+            await fixture.idle()
+            let sends = noteWindows.compactMap(\.marfaSending)
+            for send in sends { _ = await send.value }
+            if noteWindows.compactMap(\.marfaSending) == sends { return }
+        }
     }
 
     /// Closes the pad and shows it after its time away.
@@ -669,8 +894,8 @@ final class Walk {
     /// other device's change, answers the first edit with a copy that holds its text, which PadPad reads only at a later
     /// step, and refuses the second.
     private func conflictRefused() async throws -> Bool {
-        guard pad.keepsInMarfa, let link = pad.marfaLink, let id = link.itemID, !link.refused, !link.awaitingCopy,
-              let row = server.row(id),
+        guard pad.keepsInMarfa, !pad.isBusy, let link = pad.marfaLink, let id = link.itemID, !link.refused,
+              !link.awaitingCopy, let row = server.row(id),
               !fixture.fake.writes.contains(where: { $0.itemId == id && $0.verdict == nil }),
               let held = try await fixture.fake.copy.items.get(id) else { return false }
         let word = token("o")
@@ -682,14 +907,14 @@ final class Walk {
         for round in 0..<2 {
             let typedWord = token("t")
             typed.append(typedWord)
-            if round == 0 {
-                pad.text += "\n\(typedWord)"
-            } else {
-                // The second edit also changes the title, which the conflict didn't copy, so it doesn't continue onto
-                // the copy, which the fake can't model.
-                var lines = pad.text.components(separatedBy: "\n")
-                lines[0] += " \(typedWord)"
-                pad.text = lines.joined(separator: "\n")
+            pad.text += "\n\(typedWord)"
+            if round == 1 {
+                // The second edit also renames the pad, so it changes the title, which the conflict didn't copy, and
+                // doesn't continue onto the copy, which the fake can't model.
+                guard pad.rename(to: "Note \(typedWord)") else {
+                    broken = broken ?? "the pad couldn't take a new name"
+                    return true
+                }
             }
             fixture.pause.fire()
             await fixture.idle()
@@ -710,7 +935,16 @@ final class Walk {
 
     /// Counts the server's changes the library tells, so a step can wait for the pad to hear them.
     private func listen() {
-        // A step that expected no question and got one says why, instead of waiting for an answer.
+        watchQuestions()
+        let forward = fixture.library.onChange
+        fixture.library.onChange = { [weak self] change in
+            if case .server = change.origin { self?.heardServer += 1 }
+            forward?(change)
+        }
+    }
+
+    /// A step that expected no question and got one says why, instead of waiting for an answer.
+    private func watchQuestions() {
         fixture.pad.resolveUnsavedChanges = { [weak self] in
             guard let self else { return .cancel }
             let link = pad.marfaLink
@@ -727,16 +961,11 @@ final class Walk {
                 + "server \(server.texts)"
             return .cancel
         }
-        let forward = fixture.library.onChange
-        fixture.library.onChange = { [weak self] change in
-            if case .server = change.origin { self?.heardServer += 1 }
-            forward?(change)
-        }
     }
 
     private func quiesce() async throws {
         for _ in 0..<3 {
-            await fixture.idle()
+            await idle()
             await fixture.library.recoveriesFinished()
         }
     }
@@ -870,27 +1099,42 @@ final class Walk {
         if let lost = theirs.first(where: { word in !held.contains { $0.contains(word) } }) {
             return "the other device's \(lost) was overwritten"
         }
-        // Whenever the pad counts its text as safe in Marfa, the server holds it or a write that may still reach the
-        // server carries it, whatever the pad remembers sending.
-        if pad.keepsInMarfa, pad.marfaLink != nil, pad.marfaHoldsText() {
-            let pending = held + unsettled()
-            if let word = typed.first(where: { word in
-                pad.text.contains(word) && !pending.contains { $0.contains(word) }
-            }) {
-                return "the pad counts its text as safe in Marfa but \(word) is only in a write Marfa didn’t take"
+        if let sent = discarded.first(where: { word in held.contains { $0.contains(word) } }) {
+            return "the discarded \(sent) reached Marfa"
+        }
+        // At most one open pad per Marfa note.
+        var holders: [String: String] = [:]
+        for document in fixture.workspace.marfaDocuments {
+            let name = document.isQuickPad ? "the quick pad" : "a note window"
+            for note in document.linkedMarfaNotes {
+                if let other = holders[note] { return "\(other) and \(name) both hold \(note)" }
+                holders[note] = name
             }
-            // Another device may have renamed the item since Marfa took the pad's title, which leaves nothing lost.
-            if !pad.marfaTitle.isEmpty, !(pending + taken()).contains(pad.marfaTitle) {
-                return "the pad counts its title “\(pad.marfaTitle)” as safe in Marfa but only a write Marfa didn’t take holds it"
+        }
+        // Whenever a pad counts its text as safe in Marfa, the server holds it or a write that may still reach the
+        // server carries it, whatever the pad remembers sending.
+        for document in fixture.workspace.marfaDocuments
+        where document.keepsInMarfa && document.marfaLink != nil && document.marfaHoldsText() {
+            let pending = held + unsettled()
+            let name = document.isQuickPad ? "the quick pad" : "a note window"
+            if let word = typed.first(where: { word in
+                document.text.contains(word) && !pending.contains { $0.contains(word) }
+            }) {
+                return "\(name) counts its text as safe in Marfa but \(word) is only in a write Marfa didn’t take"
+            }
+            // Another device may have renamed the item since Marfa took the title the pad shows, whether the pad or
+            // another device gave it, which leaves nothing of the person's lost.
+            let title = document.marfaTitle
+            if !title.isEmpty, !(pending + taken()).contains(title) {
+                return "\(name) counts its title “\(title)” as safe in Marfa but only a write Marfa didn’t take holds it"
             }
         }
         return nil
     }
 
-    /// The text of the pad's writes Marfa took.
+    /// The text of every write Marfa took, the pad's or another device's.
     private func taken() -> [String] {
         fixture.fake.writes.filter { write in
-            guard !server.isForeign(write.id) else { return false }
             switch write.verdict {
             case .accepted?, .merged?, .conflicted(_?, _, _)?: return true
             default: return false

@@ -1,4 +1,5 @@
 import Foundation
+import Marfa
 import Observation
 
 /// The files the quick pad saved, newest first, for the History menu.
@@ -159,13 +160,33 @@ enum PadHistory {
 }
 
 extension PadWorkspace {
-    /// The pads History lists for `document`: the files the quick pad saved.
+    /// The pads History lists for `document`: the files the quick pad saved and, while Save to is Marfa, the newest
+    /// notes in Marfa.
     func historyItems(for document: PadDocument) -> [PadHistoryItem] {
         let current = document.url.map(PadRecentPads.key(for:))
-        return recentPads.entries.map { entry in
+        let files = recentPads.entries.map { entry in
             PadHistoryItem(id: entry.id, name: entry.url.lastPathComponent, date: entry.date,
                            isCurrent: entry.id == current) { [weak self] in self?.openRecent(entry) }
         }
+        guard marfa.settings.isOn else { return files }
+        let shown = document.keepsInMarfa ? document.marfaLink?.itemID : nil
+        let notes = marfa.recentNotes.map { note in
+            PadHistoryItem(id: "marfa:" + note.id, name: Self.noteName(note), date: note.updatedDate ?? .distantPast,
+                           isCurrent: note.id == shown) { [weak self] in
+                Task { await self?.openNote(note.id) }
+            }
+        }
+        return files + notes
+    }
+
+    /// A note's name in History and All Notes: its title, shortened to show, or its first line when it has none.
+    nonisolated static func noteName(_ note: Item) -> String {
+        if let title = note.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            return PadDocument.shownTitle(title)
+        }
+        let line = (note.body ?? "").split(whereSeparator: \.isNewline).lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+        return line.map { String($0.prefix(80)) } ?? "Untitled"
     }
 
     /// Opens a recent pad the way opening a file does: in its own window, leaving the quick pad's text alone.

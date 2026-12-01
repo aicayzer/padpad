@@ -5,6 +5,9 @@ import InkKitRTF
 struct PadMessage: Equatable {
     let text: String
     var hint: String?
+
+    /// The text and the hint as one run of sentences, for a place that shows a single line of text.
+    var sentences: String { hint.map { "\(text) \($0)" } ?? text }
 }
 
 /// A problem that needs a decision or blocks work, shown as a native alert.
@@ -54,6 +57,17 @@ struct PadAlert: Equatable {
                  message: "PadPad sends your last draft to Marfa and opens it again if Marfa doesn’t take it.",
                  action: .openSettings, informs: true)
     }
+
+    /// A note doesn't open while it would show the text of a change Marfa didn't take: a change already saved
+    /// elsewhere or discarded, which leaves PadPad once Marfa answers.
+    static let noteBeingWithdrawn = PadAlert(
+        title: "This note can’t open yet",
+        message: "PadPad is removing a change to it that Marfa didn’t take. Try again in a moment.")
+
+    /// A note doesn't open while a draft shows a change to it that Marfa didn't take.
+    static let noteChangeInDraft = PadAlert(
+        title: "This note can’t open yet",
+        message: "A change to it that Marfa didn’t take is open in a draft. Save or discard that draft, then try again.")
 
     /// Asks before signing out loses changes Marfa hasn't taken yet.
     static func signOutUnsent(pads: Int) -> PadAlert {
@@ -144,6 +158,7 @@ enum PadProblem: Equatable {
         }
         switch error {
         case .emptyName: return .message(PadMessage(text: "Enter a file name."))
+        case .emptyTitle: return .message(PadMessage(text: "Enter a title."))
         case .nameTooLong: return .message(PadMessage(text: "This file name is too long.", hint: "Choose a shorter name."))
         case .invalidName:
             return .message(PadMessage(text: "This file name isn’t valid.", hint: "Names can’t include “/”, “\\”, or “:”."))

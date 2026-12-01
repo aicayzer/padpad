@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Marfa
 import Testing
 @testable import Pad
 
@@ -180,7 +181,6 @@ import Testing
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let drafts = PadDraftSettings(defaults: defaults)
-        #expect(drafts.destination == .thisMac)
         #expect(drafts.keeping == .untilCleared)
         #expect(PadDraftKeeping.untilCleared.title == "Keep until cleared")
         #expect(PadDraftKeeping.folder.title == "Folder")
@@ -193,21 +193,119 @@ import Testing
         #expect(!defaults.bool(forKey: "pad.saveAutomatically"))
     }
 
-    @Test func saveDestinationPersistsAndResets() {
+    /// The defaults are today's behavior: Save to This Mac, so nothing leaves the Mac.
+    @Test func saveToDefaultsToThisMacAndPersistsAndResets() {
+        let suite = "pad-settings-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let marfa = PadMarfaSettings(defaults: defaults)
+        #expect(marfa.saveTo == .thisMac)
+        #expect(!marfa.isOn)
+        #expect(marfa.saved == .library)
+        #expect(marfa.drafts == .untilCleared)
+        #expect(marfa.type == "core.note")
+        #expect(marfa.tags.isEmpty)
+        #expect(marfa.properties.isEmpty)
+        #expect(marfa.draftTier == nil)
+        #expect(PadSaveDestination.allCases == [.thisMac, .marfa])
+        #expect(PadSaveDestination.thisMac.title == "This Mac")
+        #expect(!PadSaveDestination.thisMac.convertsRichText)
+        #expect(PadSaveDestination.marfa.convertsRichText)
+        #expect(PadMarfaDrafts.allCases.map(\.title) == ["Keep until cleared", "Feed", "Library"])
+        #expect(PadMarfaPlace.allCases.map(\.title) == ["Library", "Feed"])
+
+        marfa.saveTo = .marfa
+        marfa.saved = .feed
+        marfa.drafts = .library
+        #expect(defaults.string(forKey: "pad.saveDestination") == "marfa")
+        let reread = PadMarfaSettings(defaults: defaults)
+        #expect(reread.saveTo == .marfa)
+        #expect(reread.saved == .feed)
+        #expect(reread.drafts == .library)
+        #expect(reread.draftTier == .library)
+        #expect(reread.savedTarget.tier == .feed)
+
+        defaults.set("somewhereRemoved", forKey: "pad.saveDestination")
+        #expect(PadMarfaSettings(defaults: defaults).saveTo == .thisMac)
+        marfa.reset()
+        #expect(marfa.saveTo == .thisMac)
+        #expect(marfa.saved == .library)
+        #expect(marfa.drafts == .untilCleared)
+    }
+
+    @Test func eachSaveTakesOneTargetWithThePlaceTypeTagsAndProperties() throws {
+        let suite = "pad-settings-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let marfa = PadMarfaSettings(defaults: defaults)
+        marfa.saveTo = .marfa
+        marfa.saved = .library
+        marfa.drafts = .feed
+        marfa.setType("acme.journal")
+        marfa.setTags(["inbox"])
+        marfa.setProperties(["mood": "calm"])
+        #expect(marfa.savedTarget == PadMarfaTarget(tier: .library, type: "acme.journal", tags: ["inbox"],
+                                                    properties: ["mood": "calm"]))
+        #expect(marfa.draftTarget == PadMarfaTarget(tier: .feed, type: "acme.journal", tags: ["inbox"],
+                                                    properties: ["mood": "calm"]))
+        marfa.drafts = .untilCleared
+        #expect(marfa.draftTarget == nil)
+        marfa.saveTo = .thisMac
+        marfa.drafts = .feed
+        #expect(marfa.draftTarget == nil)
+        let reread = PadMarfaSettings(defaults: defaults)
+        #expect(reread.type == "acme.journal")
+        #expect(reread.properties["mood"]?.string == "calm")
+    }
+
+    @Test func draftsFooterSaysWhereDraftsGo() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let drafts = PadDraftSettings(defaults: defaults)
-        drafts.destination = .thisMac
-        #expect(defaults.string(forKey: "pad.saveDestination") == "thisMac")
-        #expect(PadSaveDestination.allCases == [.thisMac])
-        #expect(PadSaveDestination.thisMac.title == "This Mac")
-        #expect(!PadSaveDestination.thisMac.convertsRichText)
-        defaults.set("somewhereRemoved", forKey: "pad.saveDestination")
-        #expect(PadDraftSettings(defaults: defaults).destination == .thisMac)
+        let marfa = PadMarfaSettings(defaults: defaults)
+        #expect(SettingsView.draftExplanation(drafts: drafts, marfa: marfa)
+            == "Unsaved drafts clear 30 minutes after you close PadPad.")
         drafts.keeping = .folder
-        drafts.reset()
-        #expect(drafts.destination == .thisMac)
-        #expect(drafts.keeping == .untilCleared)
+        #expect(SettingsView.draftExplanation(drafts: drafts, marfa: marfa)
+            == "PadPad saves drafts when you close it, and starts a new one 30 minutes later.")
+        marfa.saveTo = .marfa
+        #expect(SettingsView.draftExplanation(drafts: drafts, marfa: marfa)
+            == "Unsaved drafts clear 30 minutes after you close PadPad.")
+        marfa.drafts = .feed
+        #expect(SettingsView.draftExplanation(drafts: drafts, marfa: marfa) == "Cleared drafts stay in your Marfa feed.")
+    }
+
+    @Test func propertiesSheetRowsReadAndWriteTheProperties() throws {
+        var rows = PadMarfaPropertyRows(try JSONObject(json: #"{"mood": "calm", "rating": 4, "done": false}"#))
+        #expect(rows.rows.map(\.name) == ["mood", "rating", "done"])
+        #expect(rows.rows.map(\.value) == ["calm", "4", "false"])
+        #expect(rows.object == (try JSONObject(json: #"{"mood": "calm", "rating": 4, "done": false}"#)))
+        #expect(PadMarfaPropertyRows.summary(of: rows.object) == "3 properties")
+
+        let added = rows.add()
+        #expect(rows.canSave)
+        #expect(rows.object.count == 3, "an empty row is left out")
+        let index = try #require(rows.rows.firstIndex { $0.id == added })
+        rows.rows[index].value = "orphan"
+        #expect(rows.hasUnnamedValue)
+        #expect(!rows.canSave)
+        rows.rows[index].name = " mood "
+        #expect(rows.duplicateNames == ["mood"])
+        #expect(!rows.canSave)
+        rows.rows[index].name = "project"
+        rows.rows[index].value = "alpha"
+        #expect(rows.canSave)
+        #expect(rows.object["project"] == .string("alpha"))
+
+        rows.rows[1].value = "5"
+        #expect(rows.object["rating"] == .integer(5))
+        rows.rows[0].value = "[\"a\", \"b\"]"
+        #expect(rows.object["mood"] == .array(["a", "b"]))
+
+        rows.remove(added)
+        #expect(rows.object["project"] == nil)
+        #expect(PadMarfaPropertyRows.summary(of: [:]) == "None")
+        #expect(PadMarfaPropertyRows.summary(of: ["a": "b"]) == "1 property")
     }
 }

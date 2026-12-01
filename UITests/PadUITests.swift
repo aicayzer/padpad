@@ -105,6 +105,7 @@ final class PadUITests: PadUITestCase {
 
         selectTab("Shortcuts", in: settings)
         XCTAssertTrue(settings.staticTexts["Show or hide PadPad Dev"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(settings.staticTexts["All Notes"].firstMatch.exists, app.debugDescription)
         expectValue(original, in: editor)
         attach(settings.screenshot(), name: "Pad Settings Shortcuts")
 

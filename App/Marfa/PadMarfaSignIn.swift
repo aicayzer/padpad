@@ -2,6 +2,7 @@ import AppKit
 import AuthenticationServices
 import Foundation
 import Marfa
+import MarfaAPI
 
 /// The sign-in PadPad keeps for a Marfa server, and the steps that make and end one. `SystemPadSignIns`, over the
 /// package's `Authorization`, is the one that ships; tests give it an in-memory keychain, or script a sign-in that
@@ -14,21 +15,37 @@ protocol PadSignIns: Sendable {
     /// server came from a key, whose reach PadPad cannot read.
     func scopes(at address: URL) throws -> [String]?
 
-    /// Signs in through the system's web authentication session over PadPad's window, asking to write `type`. Returns
-    /// the scopes asked for that the owner's approval left out.
-    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String]
+    /// Signs in through the system's web authentication session over PadPad's window, asking for `scopes`. Returns the
+    /// scopes asked for that the owner's approval left out.
+    @MainActor func signInWithBrowser(to address: URL, scopes: [String]) async throws -> [String]
 
-    /// Starts a device sign-in: the person approves it with a code on any device. It asks for what the browser asks for.
-    func startCodeSignIn(to address: URL, type: String) async throws -> PadCodeSignIn
+    /// Starts a device sign-in, asking for `scopes`: the person approves it with a code on any device.
+    func startCodeSignIn(to address: URL, scopes: [String]) async throws -> PadCodeSignIn
 
     /// Forgets the sign-in on this Mac and ends it at the server.
     func signOut(of address: URL) async throws -> SignOutOutcome
+
+    /// The name the owner gave themselves, where the sign-in kept for `address` lets PadPad read it. Nil otherwise, or
+    /// when Marfa can't be reached.
+    func name(at address: URL) async -> String?
+
+    /// Whether `address` answers as a Marfa that is set up, for the tick beside it while it is typed.
+    func answers(at address: URL) async -> Bool
 }
 
 extension PadSignIns {
-    /// What PadPad asks the owner to approve: writing the pads' type, which includes reading it. Every credential reads
-    /// the list of types, and the package adds `offline_access`.
-    static func scopes(for type: String) -> [String] { ["\(type):write"] }
+    /// What PadPad asks the owner to approve: writing the notes' type, which includes reading it, every write scope in
+    /// `kept`, and reading the owner's name for the account row. A sign-in replaces the one kept for the server, so
+    /// asking again for what that one writes keeps pads, notes and queued writes of a type chosen before writable.
+    /// Every credential reads the list of types, and the package adds `offline_access`.
+    static func scopes(for type: String, keeping kept: [String] = []) -> [String] {
+        var scopes = ["\(type):write"]
+        for scope in kept where scope.hasSuffix(":write") && !scopes.contains(scope) { scopes.append(scope) }
+        return scopes + [nameScope]
+    }
+
+    /// Reading the owner's name, which Settings shows beside the address.
+    static var nameScope: String { "profile.name:read" }
 
     /// Whether a sign-in holding `scopes` cannot write `type`, so choosing that type needs a new sign-in.
     static func lacks(_ type: String, in scopes: [String]) -> Bool {
@@ -97,6 +114,10 @@ enum PadSignInOutcome: Error, Hashable, Sendable {
     case noWindow
     /// Anything else that stopped the sign-in.
     case failed
+    /// The sign-in finished but doesn't let PadPad write the notes' type.
+    case typeNotGranted
+    /// The owner's approval left out these scopes, which PadPad needs.
+    case scopesLeftOut([String])
 
     init(_ error: any Error) {
         if let outcome = error as? PadSignInOutcome {
@@ -134,6 +155,27 @@ enum PadSignInOutcome: Error, Hashable, Sendable {
         }
     }
 
+    /// What the Sign In sheet says. Nil when the person stopped the sign-in themselves.
+    var message: String? {
+        switch self {
+        case .canceled: nil
+        case .denied: "Marfa didn’t allow PadPad to sign in."
+        case .expired: "The sign-in code expired. Try again."
+        case .refused: "Marfa refused the sign-in. Try again."
+        case .unreachable: "PadPad can’t reach this address."
+        case .couldNotFinish, .failed: "The sign-in didn’t finish. Try again."
+        case .notMarfa: "That address isn’t a Marfa server."
+        case .notVerified: "PadPad couldn’t verify the sign-in, so it wasn’t used. Try again."
+        case .inUse: "Another app was using the sign-in. Try again."
+        case .keychain: "PadPad couldn’t keep the sign-in in your keychain."
+        case .noWindow: "PadPad couldn’t show the sign-in page. Try again."
+        case .typeNotGranted: "Marfa allowed PadPad less than it needs to keep your notes. Sign in again and allow everything PadPad asks for."
+        case .scopesLeftOut(let scopes):
+            // The words the pads show for the same approval.
+            PadMarfaProblem.scopesLeftOut(scopes).message.sentences
+        }
+    }
+
     private static func isHTTPStatus(_ code: String) -> Bool {
         guard code.hasPrefix("http_") else { return false }
         let status = code.dropFirst("http_".count)
@@ -168,9 +210,9 @@ struct SystemPadSignIns: PadSignIns {
 
     var redirectAddress: String { scheme + ":/signed-in" }
 
-    func authorization(for address: URL, type: String = PadMarfaSettings.defaultType) throws -> Authorization {
-        let client = Authorization.Client(name: Self.clientName, redirect: URL(string: redirectAddress),
-                                          scopes: Self.scopes(for: type))
+    func authorization(for address: URL,
+                       scopes: [String] = Self.scopes(for: PadMarfaSettings.defaultType)) throws -> Authorization {
+        let client = Authorization.Client(name: Self.clientName, redirect: URL(string: redirectAddress), scopes: scopes)
         return try Authorization(server: address, client: client, keychain: keychain, service: service)
     }
 
@@ -187,13 +229,13 @@ struct SystemPadSignIns: PadSignIns {
         try authorization(for: address).credential()?.scopes
     }
 
-    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String] {
+    @MainActor func signInWithBrowser(to address: URL, scopes: [String]) async throws -> [String] {
         guard let window = anchor() else { throw PadNoSignInWindow() }
-        return try await authorization(for: address, type: type).signIn(presentingFrom: window).scopesLeftOut
+        return try await authorization(for: address, scopes: scopes).signIn(presentingFrom: window).scopesLeftOut
     }
 
-    func startCodeSignIn(to address: URL, type: String) async throws -> PadCodeSignIn {
-        let started = try await authorization(for: address, type: type).startDeviceSignIn()
+    func startCodeSignIn(to address: URL, scopes: [String]) async throws -> PadCodeSignIn {
+        let started = try await authorization(for: address, scopes: scopes).startDeviceSignIn()
         return PadCodeSignIn(code: started.userCode, address: started.verificationURL,
                              completeAddress: started.verificationURLComplete, expiresAt: started.expiresAt,
                              finish: { try await started.credential().scopesLeftOut })
@@ -201,5 +243,18 @@ struct SystemPadSignIns: PadSignIns {
 
     func signOut(of address: URL) async throws -> SignOutOutcome {
         try await authorization(for: address).signOut()
+    }
+
+    func name(at address: URL) async -> String? {
+        guard let signedIn = try? server(at: address),
+              let name = try? await MarfaAPI.Client(signedIn, timeout: .seconds(10)).getProfile().ok.body.json.name
+        else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func answers(at address: URL) async -> Bool {
+        guard let health = try? await Server(url: address, key: "").health(timeout: .seconds(5)) else { return false }
+        return health.claimed != false && health.status != .down
     }
 }

@@ -387,8 +387,15 @@ struct PadView: View {
                         .background(PadShareAnchorView(anchor: shareAnchor).allowsHitTesting(false))
                         .disabled(!files.canShare)
                         if files.isQuickPad, let workspace = files.workspace {
-                            PadHistoryMenu(items: workspace.historyItems(for: files), openTitle: "Open…") {
-                                Task { await files.openPicker(startingAt: files.folder) }
+                            if workspace.marfa.settings.isOn {
+                                PadHistoryMenu(items: workspace.historyItems(for: files), openTitle: "All Notes…",
+                                               openShortcut: files.editingShortcuts.shortcut(for: .allNotes)?.toSwiftUI) {
+                                    workspace.showAllNotes()
+                                }
+                            } else {
+                                PadHistoryMenu(items: workspace.historyItems(for: files), openTitle: "Open…") {
+                                    Task { await files.openPicker(startingAt: files.folder) }
+                                }
                             }
                         }
                     }
@@ -539,10 +546,8 @@ struct PadView: View {
 
     private func commitRename(refocus: Bool = true) {
         guard renaming, renamedDocument == files.documentID else { return }
-        if titleDraft.trimmingCharacters(in: .whitespacesAndNewlines) != files.editableName {
-            // A failed rename preserves the original name and leaves the editor usable.
-            _ = files.rename(to: titleDraft)
-        }
+        // A failed rename preserves the original name and leaves the editor usable.
+        files.commitName(titleDraft)
         finishRename(refocus: refocus)
     }
 

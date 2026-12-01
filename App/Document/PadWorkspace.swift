@@ -1,5 +1,6 @@
 import AppKit
 import KeyboardShortcuts
+import Marfa
 import Observation
 
 /// Owns the quick pad and independent document lifetimes; menus never guess a document from a filename.
@@ -26,7 +27,13 @@ final class PadWorkspace {
     /// PadPad is asking each window whether it may quit.
     private(set) var isQuitting = false
     private(set) var resetError: String?
+    /// Why signing out of Marfa from Settings didn't finish.
+    private(set) var marfaError: String?
     private let presentAlert: PadAlert.Presenter?
+    private let selectSaveFile: (@MainActor (URL, String) async -> URL?)?
+    @ObservationIgnored private var allNotesWindow: PadAllNotesWindow?
+    /// Which open pad each Marfa note is linked to.
+    @ObservationIgnored let noteLinks = PadNoteLinks()
 
     init(settings: AppSettings, defaults: UserDefaults = .standard, presentsWindows: Bool = true,
          defaultFolder: URL? = nil, noticeDuration: Duration = .seconds(2),
@@ -38,6 +45,7 @@ final class PadWorkspace {
         self.defaults = defaults
         self.presentsWindows = presentsWindows
         self.presentAlert = presentAlert
+        self.selectSaveFile = selectSaveFile
         folderAccess = PadFolderAccess(defaults: defaults)
         recentPads = PadRecentPads(defaults: defaults)
         self.recoveredDrafts = recoveredDrafts ?? PadRecoveredDrafts()
@@ -56,29 +64,67 @@ final class PadWorkspace {
         pad.appSettings = settings
         pad.workspace = self
         pad.marfa = marfa
-        marfa.onChange = { [weak pad] in pad?.marfaChanged($0) }
-        marfa.onAnswers = { [weak pad] in pad?.marfaAnswered($0) ?? [] }
-        marfa.onProblem = { [weak pad] problem in
-            guard let pad, pad.choosesMarfa else { return }
-            pad.notice = nil
-            pad.error = problem.message
+        // Every pad kept in Marfa hears the library: the quick pad and each note opened from All Notes.
+        marfa.onChange = { [weak self] change in
+            for document in self?.marfaDocuments ?? [] { document.marfaChanged(change) }
+            self?.allNotesWindow?.refresh()
         }
-        marfa.onOpen = { [weak pad] in pad?.scheduleMarfaSend() }
-        marfa.onHydrate = { [weak pad] in
-            pad?.scheduleMarfaSend()
-            pad?.reconcileWithMarfa()
+        marfa.onAnswers = { [weak self] answers in
+            guard let self else { return [] }
+            for document in marfaDocuments { document.marfaAnswered(answers) }
+            return marfaForgets(answers)
         }
-        marfa.onLocalDraft = { [weak pad] keepsCopy in pad?.becomeLocalDraft(keepingItem: keepsCopy) }
+        marfa.onProblem = { [weak self] problem in
+            for document in self?.marfaDocuments ?? [] where document.choosesMarfa {
+                document.notice = nil
+                document.error = problem.message
+            }
+        }
+        marfa.onOpen = { [weak self] in
+            for document in self?.marfaDocuments ?? [] { document.scheduleMarfaSend() }
+        }
+        marfa.onHydrate = { [weak self] in
+            for document in self?.marfaDocuments ?? [] {
+                document.scheduleMarfaSend()
+                document.reconcileWithMarfa()
+            }
+        }
+        marfa.onLocalDraft = { [weak self] keepsCopy in
+            let leaving = (self?.marfaDocuments ?? []).compactMap { $0.becomeLocalDraft(keepingItem: keepsCopy) }
+            guard !leaving.isEmpty else { return nil }
+            return Task {
+                for task in leaving { _ = await task.value }
+                return true
+            }
+        }
         marfa.onFailure = { [weak self] in self?.recover($0) }
         marfa.onlyCopies = { [weak self] settling in
             guard let self else { return [] }
             let drafts = documents.filter { $0.recoveredDraft != nil }
             let unkept = drafts.filter { !$0.recoveredDraftOnDisk }.flatMap { $0.recoveredDraft?.writes ?? [] }
-            // A draft on disk holds the text of its writes, so none of them is the only copy of the quick pad's text.
+            // A draft on disk holds the text of its writes, so none of them is the only copy of a pad's text.
             let onDisk = drafts.filter(\.recoveredDraftOnDisk).flatMap { $0.recoveredDraft?.writes ?? [] }
-            let padOnly = quickPad.marfaWritesHoldingOnlyCopy(among: settling).subtracting(onDisk)
-            return settling.intersection(unkept).union(padOnly)
+            let padsOnly = marfaDocuments.reduce(into: Set<String>()) {
+                $0.formUnion($1.marfaWritesHoldingOnlyCopy(among: settling))
+            }
+            return settling.intersection(unkept).union(padsOnly.subtracting(onDisk))
         }
+        marfa.settings.onDraftsChange = { [weak pad] in pad?.scheduleMarfaSend() }
+    }
+
+    /// The pads the library's changes and answers reach: the quick pad and every note window.
+    var marfaDocuments: [PadDocument] { [quickPad] + documents.filter { $0.marfa != nil } }
+
+    /// The answered writes the copy can forget: a write leaves the queue only once no pad needs it any more, wherever
+    /// the answer was heard.
+    func marfaForgets(_ answers: [PadMarfaAnswer]) -> [String] {
+        let pads = marfaDocuments
+        return answers.filter { answer in pads.allSatisfy { $0.marfaLetsForget(answer) } }.map(\.id)
+    }
+
+    /// A pad text Marfa didn't take is shown elsewhere now, so each pad stops keeping those writes.
+    func marfaTextShownElsewhere(_ writes: Set<String>) {
+        for document in marfaDocuments { document.marfaTextShownElsewhere(writes) }
     }
 
     /// Shows again the text of writes Marfa didn't take, and says why the writes may now leave the queue. Text that is
@@ -101,13 +147,15 @@ final class PadWorkspace {
         var kept = windows.reduce(true) { kept, window in
             (window.recoveredDraft.map { keep($0, shownIn: window) } ?? true) && kept
         }
-        if kept, !shown.isEmpty { quickPad.marfaTextShownElsewhere(shown) }
+        if kept, !shown.isEmpty { marfaTextShownElsewhere(shown) }
         if recovery.writes.isSubset(of: shown) { return kept ? .keptOnDisk : nil }
-        if let taken = quickPad.takeMarfaFailure(recovery) { return taken ? .sentAgain : nil }
+        for document in marfaDocuments {
+            if let taken = document.takeMarfaFailure(recovery) { return taken ? .sentAgain : nil }
+        }
         let body = recovery.body ?? ""
         let text = body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? recovery.title ?? "" : body
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            quickPad.marfaTextShownElsewhere(recovery.writes)
+            marfaTextShownElsewhere(recovery.writes)
             return .sentAgain
         }
         // The writes no window shows open in a draft of their own, which holds all of the text.
@@ -119,7 +167,7 @@ final class PadWorkspace {
             kept = keep(draft, shownIn: open(draft)) && kept
         }
         guard kept else { return nil }
-        quickPad.marfaTextShownElsewhere(recovery.writes)
+        marfaTextShownElsewhere(recovery.writes)
         return .keptOnDisk
     }
 
@@ -154,6 +202,78 @@ final class PadWorkspace {
         focusedDocument = document
         document.show()
         return document
+    }
+
+    /// Opens a note from History or All Notes in its own window, which saves back to it. The window shows the note as
+    /// the copy holds it now, never as a list showed it. A note has at most one open pad, so the pad linked to it comes
+    /// forward instead. Only while Save to is Marfa.
+    func openNote(_ id: String) async {
+        guard canOpenNotes else { return }
+        if let linked = noteLinks.pad(linkedTo: id) {
+            linked.showCurrent()
+            return
+        }
+        // Writes another pad or a recovered draft holds once the copy is read stay theirs.
+        let others = { [self] in
+            allDocuments.reduce(into: Set<String>()) { held, document in
+                held.formUnion(document.marfaLink?.writes ?? [])
+                held.formUnion(document.recoveredDraft?.writes ?? [])
+            }
+        }
+        guard let found = await marfa.open(note: id, sparing: others), canOpenNotes else { return }
+        let opening: PadMarfaOpening
+        switch found {
+        case .note(let found):
+            opening = found
+        case .withdrawing:
+            showNoteNotReady(.noteBeingWithdrawn)
+            return
+        case .changeNotTaken:
+            showNoteNotReady(.noteChangeInDraft)
+            return
+        }
+        // A pad may have linked to the note while the copy was read.
+        if let linked = noteLinks.pad(linkedTo: id) {
+            linked.showCurrent()
+            return
+        }
+        let document = PadDocument(defaults: defaults, defaultFolder: quickPad.folder,
+                                   presentsWindow: presentsWindows, role: .file, drafts: quickPad.drafts,
+                                   editingShortcuts: quickPad.editingShortcuts, selectSaveFile: selectSaveFile,
+                                   presentAlert: presentAlert)
+        document.appSettings = settings
+        document.workspace = self
+        document.marfa = marfa
+        document.showMarfaNote(opening)
+        documents.append(document)
+        // The window links to its note once it is one of the workspace's pads.
+        noteLinks.update(document)
+        settings.hasFileWindows = true
+        focusedDocument = document
+        document.show()
+    }
+
+    private var canOpenNotes: Bool { marfa.settings.isOn && !isTransitioning && !isTerminating }
+
+    private func showNoteNotReady(_ alert: PadAlert) {
+        let present = presentAlert ?? (presentsWindows ? PadAlert.presentSystem : nil)
+        present?(alert, nil) { _ in }
+    }
+
+    /// Shows All Notes, the list of every note in Marfa. Only while Save to is Marfa.
+    func showAllNotes() {
+        guard marfa.settings.isOn, !isTransitioning, !isTerminating, presentsWindows else { return }
+        if let allNotesWindow {
+            allNotesWindow.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            return
+        }
+        let window = PadAllNotesWindow(library: marfa, open: { [weak self] note in
+            Task { await self?.openNote(note.id) }
+        }, onClose: { [weak self] in self?.allNotesWindow = nil })
+        allNotesWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
     }
 
     var activeDocument: PadDocument { focusedDocument }
@@ -221,6 +341,7 @@ final class PadWorkspace {
 
     func didClose(_ document: PadDocument) {
         documents.removeAll { $0 === document }
+        noteLinks.remove(document)
         if focusedDocument === document { focusedDocument = documents.last ?? quickPad }
         settings.hasFileWindows = !documents.isEmpty
     }
@@ -249,8 +370,10 @@ final class PadWorkspace {
         defer {
             isTransitioning = false
             isQuitting = false
-            // A canceled quit sends what the quick pad shows now, if a discarded draft held its text until then.
-            if !isTerminating, !quickPad.marfaHoldsText() { quickPad.scheduleMarfaSend() }
+            // A canceled quit sends what each pad shows now, if a discarded draft held its text until then.
+            if !isTerminating {
+                for document in marfaDocuments where !document.marfaHoldsText() { document.scheduleMarfaSend() }
+            }
             marfa.recoverSoon()
         }
         // Capture every editor before allowing a destructive decision in any window.
@@ -258,12 +381,37 @@ final class PadWorkspace {
             guard await document.captureForReset() else { return false }
         }
         // Only the copy's own queue is waited on, never the server.
-        _ = await quickPad.flushToMarfa()
+        for document in marfaDocuments { _ = await document.flushToMarfa() }
+        // A draft kept on this Mac while Save to is Marfa asks first, and Save sends it to Marfa.
+        if await quickPad.decideMarfaDraft() == false { return false }
         for document in allDocuments {
             guard document.canTerminate() else { return false }
         }
         isTerminating = true
         return true
+    }
+
+    /// Signs out of Marfa from Settings. Each editor is captured first, so the pads that stop being kept in Marfa
+    /// keep what they show; unsent writes are counted and confirmed before they go. Save to returns to This Mac.
+    func signOutOfMarfa() async {
+        guard !isTransitioning else { return }
+        isTransitioning = true
+        marfaError = nil
+        defer {
+            isTransitioning = false
+            marfa.recoverSoon()
+        }
+        for document in allDocuments {
+            guard await document.captureForReset() else {
+                marfaError = "Couldn’t sign out of Marfa. Try again."
+                return
+            }
+        }
+        if case .failed = await marfa.signOut(confirming: { [quickPad] pads in
+            await quickPad.confirm(.signOutUnsent(pads: pads))
+        }) {
+            marfaError = "Couldn’t sign out of Marfa. Try again."
+        }
     }
 
     func resetApp() async {
@@ -301,5 +449,42 @@ final class PadWorkspace {
 
     func screenConfigurationChanged() {
         for document in allDocuments { document.constrainWindowToScreens() }
+    }
+}
+
+/// Which open pad each Marfa note is linked to. A note has at most one open pad: opening a note that a pad is linked to
+/// brings that pad forward, and a pad never follows a conflict into a note another pad is linked to. Two pads in one
+/// item would each send their whole text over the other's.
+@MainActor
+final class PadNoteLinks {
+    private struct Holder {
+        weak var pad: PadDocument?
+    }
+
+    private var holders: [String: Holder] = [:]
+
+    /// The open pad linked to `note`.
+    func pad(linkedTo note: String) -> PadDocument? {
+        holders[note]?.pad
+    }
+
+    /// Whether `pad` may link to `note`: no other open pad is linked to it.
+    func mayLink(_ pad: PadDocument, to note: String) -> Bool {
+        self.pad(linkedTo: note).map { $0 === pad } ?? true
+    }
+
+    /// Records the notes `pad` is linked to now. A note another pad is linked to stays that pad's.
+    func update(_ pad: PadDocument) {
+        let notes = pad.linkedMarfaNotes
+        holders = holders.filter { note, holder in
+            guard let held = holder.pad else { return false }
+            return held !== pad || notes.contains(note)
+        }
+        for note in notes where holders[note]?.pad == nil { holders[note] = Holder(pad: pad) }
+    }
+
+    /// The pad closed, so the notes it was linked to are free.
+    func remove(_ pad: PadDocument) {
+        holders = holders.filter { _, holder in holder.pad.map { $0 !== pad } ?? false }
     }
 }

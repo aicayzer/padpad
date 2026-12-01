@@ -87,6 +87,8 @@ import Testing
         #expect(shortcuts.shortcut(for: .copyAllContents) == nil)
         #expect(shortcuts.shortcut(for: .restoreDefaultSize) == EditingAction.restoreDefaultSize.defaultShortcut)
         #expect(shortcuts.shortcut(for: .copyPath) == .init(.c, modifiers: [.command, .option]))
+        #expect(shortcuts.shortcut(for: .allNotes) == .init(.o, modifiers: [.command, .shift]))
+        #expect(EditingAction.allNotes.title == "All Notes")
         #expect(shortcuts.set(nil, for: .save))
         #expect(shortcuts.set(copy, for: .copyAllContents))
         #expect(shortcuts.set(nil, for: .restoreDefaultSize))

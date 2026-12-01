@@ -13,6 +13,8 @@ enum PadError: Error {
     case missingFolder
     case invalidName
     case emptyName
+    /// A note's title, its name in Marfa, was left empty.
+    case emptyTitle
     case nameTooLong
     case nameExists
     case renamePermission
@@ -74,10 +76,21 @@ final class PadDocument {
     var savedText = ""
     /// Marfa turned Off and the pad is queuing its text before it becomes a local draft.
     @ObservationIgnored var isLeavingMarfa = false
-    /// The library quick-pad drafts are kept in. Nil for file windows.
+    /// The library quick-pad drafts and notes are kept in. Nil for file windows.
     @ObservationIgnored var marfa: PadMarfaLibrary?
-    /// The item this quick-pad draft is kept in. Nil until its first text is queued, and for a draft kept on this Mac.
-    var marfaLink: PadMarfaLink?
+    /// The item this pad is kept in. Nil until the quick pad's first text is queued, and for a draft kept on this Mac.
+    var marfaLink: PadMarfaLink? {
+        didSet {
+            guard marfaLink !== oldValue else { return }
+            oldValue?.onRelink = nil
+            marfaLink?.onRelink = { [weak self] in self?.marfaNotesChanged() }
+            marfaNotesChanged()
+        }
+    }
+    /// The note this window shows, opened from History or All Notes. Nil for the quick pad and every other window.
+    var marfaNoteID: String? {
+        didSet { if marfaNoteID != oldValue { marfaNotesChanged() } }
+    }
     @ObservationIgnored var marfaPause: any PadTypingPause = PadTimedPause()
     /// The last send or read in the chain each Marfa step waits its turn in.
     @ObservationIgnored var marfaSending: Task<Bool, Never>?
@@ -253,15 +266,19 @@ final class PadDocument {
         folderScope != nil || folder.resolvingSymlinksInPath().pathComponents
             .starts(with: FileManager.default.temporaryDirectory.resolvingSymlinksInPath().pathComponents)
     }
-    /// The name to edit when renaming. An unnamed draft starts from the name Save would give it.
+    /// The name to edit when renaming. An unnamed draft starts from the name Save would give it: a file's name, or the
+    /// note's title in Marfa.
     var editableName: String {
         if let url { return url.deletingPathExtension().lastPathComponent }
         if let pendingName { return pendingName }
+        if let link = marfaLink, keepsInMarfa || marfaNoteID != nil { return link.title }
+        if savesToMarfa { return drafts.nextNoteTitle(now: currentDate()) }
         return drafts.nextName(in: folder, format: currentFormat, now: currentDate())
             .map { ($0 as NSString).deletingPathExtension } ?? ""
     }
     var displayName: String {
-        url?.lastPathComponent ?? pendingName.map { "\($0).\(currentFormat.rawValue)" } ?? "Draft"
+        if namesMarfaNote { return marfaTitle.isEmpty ? "Draft" : Self.shownTitle(marfaTitle) }
+        return url?.lastPathComponent ?? fileStem.map { "\($0).\(currentFormat.rawValue)" } ?? "Draft"
     }
     /// What happens to an unsaved quick-pad draft, for its title. Nil once the document is a file.
     var draftStatus: String? {
@@ -271,9 +288,15 @@ final class PadDocument {
             if marfa.problem == .signedOut || marfaLink?.waitingForSignIn.isEmpty == false {
                 return "Not sent. PadPad sends it when you sign in to Marfa again."
             }
-            return (marfaLink?.tier ?? marfa.settings.destination.tier) == .library
-                ? "Kept in your Marfa library."
-                : "Kept in your Marfa feed. Save moves it to your library."
+            guard let tier = marfaLink?.tier ?? marfa.settings.draftTier else { return nil }
+            let place = tier == .library ? PadMarfaPlace.library : .feed
+            let saved = marfa.settings.saved
+            guard isQuickPad, saved != place else { return "Kept in your Marfa \(place.title.lowercased())." }
+            return "Kept in your Marfa \(place.title.lowercased()). Save moves it to your \(saved.title.lowercased())."
+        }
+        if isQuickPad, savesToMarfa {
+            if marfa?.isSignedIn != true { return "Not saved. Sign in to Marfa to save it." }
+            return "Not saved. Drafts clear \(drafts.clearingDescription)."
         }
         // Only the quick pad's drafts clear; a draft in its own window stays until it is saved or closed.
         guard isQuickPad else { return "Not saved." }

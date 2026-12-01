@@ -236,7 +236,8 @@ struct PadMarfaOpening {
     let fields: (title: String, body: String)
     /// The writes PadPad queued for the note that the window holds as its own.
     let writes: [QueuedWrite]
-    /// The fields that are safe as the row shows them: those none of `writes` sets last.
+    /// The fields that are safe as the row shows them: those neither one of `writes` nor a settled write that may still
+    /// reach Marfa sets last.
     let rowFields: PadMarfaFields
 }
 
@@ -1033,7 +1034,8 @@ final class PadMarfaLibrary {
     /// copy's row shows, the window holds those that create or edit the note and may still reach Marfa: unanswered,
     /// or held until a sign-in, not settled, and not among `others()`, the writes other pads and recovered drafts hold.
     /// `others` is asked after the last read, so a write a pad or draft took on during the reads stays theirs. A field
-    /// the latest of those writes carries is safe while that write is; any other field is safe as the row shows it. Nil
+    /// the latest of those writes carries is safe while that write is. A field a settled write that may still reach
+    /// Marfa sets last isn't safe until the window sends it. Any other field is safe as the row shows it. Nil
     /// when the note isn't of the notes' type, or the copy or its queue can't be read, or the copy changed during the
     /// read.
     func open(note id: String, sparing others: () -> Set<String>) async -> PadMarfaOpening? {
@@ -1075,9 +1077,19 @@ final class PadMarfaLibrary {
             if let verdict = early.removeValue(forKey: write.id) { known.verdict = verdict }
             mirror[write.id] = (known, queuedBeforeLaunch)
         }
+        // A settled write that may still reach Marfa counts for no pad, so a field it sets last isn't safe until the
+        // window sends it.
+        let uncounted = Set(shown.filter { write in
+            guard settled.contains(write.id) else { return false }
+            switch write.verdict {
+            case nil, .blocked(.credentialRefused, _)?: return true
+            default: return false
+            }
+        }.map(\.id))
+        let rowHolds = { (last: String?) in last.map { !adoptedIDs.contains($0) && !uncounted.contains($0) } ?? true }
         var rowFields = PadMarfaFields()
-        if lastTitle.map(adoptedIDs.contains) != true { rowFields.title = row.title ?? "" }
-        if lastBody.map(adoptedIDs.contains) != true { rowFields.body = row.body ?? "" }
+        if rowHolds(lastTitle) { rowFields.title = row.title ?? "" }
+        if rowHolds(lastBody) { rowFields.body = row.body ?? "" }
         return PadMarfaOpening(row: row, fields: fields, writes: adopted, rowFields: rowFields)
     }
 

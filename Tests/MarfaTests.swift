@@ -1052,6 +1052,47 @@ import Testing
         }
     }
 
+    /// Save to turns to This Mac while the pad's edit is unanswered. The pad keeps its text on this Mac, which settles
+    /// the edit, and the edit may still reach Marfa. A window that opens on the note once Save to is Marfa again shows
+    /// the edit's text but counts no pad's settled edit as safe, so it sends the text itself.
+    @Test func aNoteWindowSendsTextOnlyASettledEditCarries() async throws {
+        let fixture = try await MarfaFixture(setup: .feed, reopens: true)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("Trip\nfirst")
+        pad.newFile(now: Date())
+        try await waitUntil("the new draft to start") { !pad.isBusy }
+        await fixture.workspace.openNote(id)
+        let first = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id })
+        fixture.fake.verdict = { _ in nil }
+        first.text = "Trip\nfirst\nmore"
+        fixture.settings.setup = .off
+        try await waitUntil("the copy to close") { fixture.library.copy == nil }
+        await fixture.library.switching?.value
+        await fixture.library.keptWritesDrained()
+        let edit = try #require(fixture.updates(on: id).last)
+        try #require(edit.verdict == nil)
+        // The person saves the window's text to a file.
+        try #require(first.isDirty)
+        first.save()
+        try #require(fixture.settings.settledWrites.contains(edit.id))
+        fixture.settings.setup = .feed
+        try await waitUntil("the copy to hydrate") { fixture.library.copy != nil && fixture.library.hasHydrated }
+
+        let before = fixture.fake.writes.count
+        await fixture.workspace.openNote(id)
+        let window = try #require(fixture.workspace.documents.first { $0.marfaNoteID == id && $0 !== first })
+        _ = await window.marfaSending?.value
+        #expect(window.text == "Trip\nfirst\nmore")
+        #expect(fixture.fake.writes.count == before, "opening the note queued a write")
+        #expect(!window.marfaHoldsText(), "the window counted a settled edit's text as safe")
+        #expect(await window.flushToMarfa())
+        #expect(window.marfaHoldsText())
+        fixture.fake.verdict = { _ in .accepted }
+        try await fixture.drain()
+        #expect(try await fixture.fake.copy.items.get(id)?.body == "Trip\nfirst\nmore")
+    }
+
     /// A window that opens on a note offline sends nothing, so a rename another device makes before PadPad is back
     /// online stands.
     @Test func openingANoteOfflineLeavesARenameMadeElsewhere() async throws {

@@ -62,6 +62,8 @@ final class PadMarfaLink {
     var deletedElsewhere = false
     /// The server refused a write. PadPad stops sending until the person saves again.
     var refused = false
+    /// What the pad says while `refused`, which depends on why Marfa didn't take the write.
+    var refusal = PadMarfaProblem.refused.message
     /// A conflict moved PadPad's text to a copy the server made, which this copy hasn't read yet.
     var awaitingCopy = false
     /// Items the pad left for a copy a conflict made. Writes queued for them are still answered, and a later
@@ -192,6 +194,13 @@ extension PadDocument {
         }
     }
 
+    /// What the pad says while it has stopped sending to Marfa, so a change that clears other messages keeps it.
+    var marfaStandingMessage: PadMessage? {
+        guard keepsInMarfa, let link = marfaLink else { return nil }
+        if link.deletedElsewhere { return Self.deletedElsewhere }
+        return link.refused ? link.refusal : nil
+    }
+
     /// Whether the quick pad, kept in Marfa, may clear after its time away without letting go of text: its text is
     /// safe, as `marfaHoldsText()` says, and no send is on its way.
     var marfaLetsClear: Bool {
@@ -319,7 +328,8 @@ extension PadDocument {
             // Said again on a pad already refused, since a send during a read may have marked it saved.
             stopSending(link, after: recovery.createFailed ? .createItem : .updateItem)
             notice = nil
-            error = recovery.failure.padMessage
+            link.refusal = recovery.failure.padMessage
+            error = link.refusal
         }
         link.failed.formUnion(recovery.writes)
         if !fresh.isEmpty, !onItem { scheduleMarfaSend() }

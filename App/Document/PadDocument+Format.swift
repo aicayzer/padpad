@@ -32,7 +32,7 @@ extension PadDocument {
         }
         replaceDraft(format: target, text: conversion.text)
         reloadEditor()
-        error = nil
+        error = marfaStandingMessage
         notice = nil
         updateTitle()
         show()

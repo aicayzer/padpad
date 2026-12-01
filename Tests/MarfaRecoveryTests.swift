@@ -1289,6 +1289,37 @@ import Testing
         #expect(fixture.updates(on: id).last?.body["properties"]?.object?["title"]?.string == "Holiday")
     }
 
+    /// Renaming or changing the format of a pad Marfa refused leaves it saying so, since it still isn't sending.
+    @Test func renamingARefusedPadKeepsItsMessage() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        _ = try await refuseAnEdit(in: fixture)
+        try #require(pad.error == PadMarfaProblem.refused.message)
+        #expect(pad.rename(to: "Holiday"))
+        #expect(pad.error == PadMarfaProblem.refused.message)
+        let other: PadFormat = pad.currentFormat == .txt ? .md : .txt
+        await pad.changeFormat(to: other)
+        try #require(pad.currentFormat == other)
+        #expect(pad.error == PadMarfaProblem.refused.message)
+    }
+
+    /// Renaming a pad deleted in Marfa leaves it saying so, since only Save keeps it.
+    @Test func renamingAPadDeletedElsewhereKeepsItsMessage() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("doomed")
+        _ = try await fixture.fake.copy.items.delete(id)
+        try await fixture.drain()
+        pad.text = "doomed, still typing"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        try #require(pad.error == PadDocument.deletedElsewhere)
+        #expect(pad.rename(to: "Holiday"))
+        #expect(pad.error == PadDocument.deletedElsewhere)
+    }
+
     /// Hiding a pad renamed since its last send queues the name, even though its text didn't change.
     @Test func hidingARenamedPadSendsTheName() async throws {
         let fixture = try await MarfaFixture(destination: .feed)

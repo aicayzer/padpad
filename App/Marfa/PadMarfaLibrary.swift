@@ -741,6 +741,8 @@ final class PadMarfaLibrary {
             if let found = PadMarfaProblem(error) { problem = found }
         case .serverReachable, .queueDrained:
             serverAnswered()
+            // Withdrawing a write needs the server, so one settled while it was out of reach is still in the queue.
+            if !settings.settledWrites.isEmpty { recoverSoon() }
         case .refreshed(.hydrated):
             hasHydrated = true
         default:

@@ -1403,6 +1403,39 @@ import Testing
         #expect(try await fixture.fake.copy.items.get(id)?.body == "kept\nmine")
     }
 
+    /// The person discards text Marfa didn't take while Marfa can't be reached, so the look that follows can't withdraw
+    /// the write, which needs the server, and it stays in the queue settled. Nothing else looks through the queue when
+    /// the server answers again, so the library does it for as long as a settled write is left.
+    @Test func settledWritesAreLookedAtAgainWhenTheServerAnswers() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        var looks = 0
+        fixture.reads.queueAfter = { looks += 1 }
+        var heard = 0
+        let forward = fixture.library.onChange
+        fixture.library.onChange = { change in
+            heard += 1
+            forward?(change)
+        }
+        func serverAnswers() async throws {
+            let before = heard
+            fixture.fake.send(Change(origin: .serverReachable, itemId: nil, edgeId: nil))
+            fixture.fake.send(Change(origin: .queueDrained(DrainReport()), itemId: nil, edgeId: nil))
+            try await waitUntil("the library to hear the server") { heard == before + 2 }
+            await fixture.library.recoveriesFinished()
+        }
+        try await serverAnswers()
+        #expect(looks == 0, "looked through the queue with nothing settled in it")
+        fixture.settings.settledWrites = ["a write Marfa didn't take"]
+        try await serverAnswers()
+        #expect(looks > 0, "nothing looked through the queue when the server answered")
+        // The look finds the write gone, so nothing is left to look for.
+        #expect(fixture.settings.settledWrites.isEmpty)
+        let seen = looks
+        try await serverAnswers()
+        #expect(looks == seen)
+    }
+
     /// A closed window links to no note again, even if its link changes after it closed.
     @Test func aClosedWindowNeverHoldsANoteAgain() async throws {
         let fixture = try await MarfaFixture(setup: .feed)

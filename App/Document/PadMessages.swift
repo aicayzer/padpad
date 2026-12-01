@@ -62,7 +62,7 @@ struct PadAlert: Equatable {
     /// elsewhere or discarded, which leaves PadPad once Marfa answers.
     static let noteBeingWithdrawn = PadAlert(
         title: "This note can’t open yet",
-        message: "PadPad is removing a change to it that Marfa didn’t take. Try again when PadPad can reach Marfa.")
+        message: "PadPad is removing a change to it that Marfa didn’t take. Try again in a moment.")
 
     /// A note doesn't open while a draft shows a change to it that Marfa didn't take.
     static let noteChangeInDraft = PadAlert(

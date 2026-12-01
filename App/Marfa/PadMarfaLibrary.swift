@@ -755,9 +755,9 @@ final class PadMarfaLibrary {
         return settling
     }
 
-    /// The settled writes in `writes` that never go to the server: one Marfa answered without taking that stays in the
-    /// queue because no call takes it out without sending it again, such as one sent with a spent key, and an
-    /// unanswered one that waits on it. A write blocked only until a sign-in goes again, so it isn't one.
+    /// The settled writes in `writes` that never go to the server: one Marfa answered without taking that is still in
+    /// the queue until a look through it withdraws it, and an unanswered one that waits on it. A write blocked only
+    /// until a sign-in goes again, so it isn't one.
     func stuck(_ writes: [QueuedWrite]) -> Set<String> {
         let settled = settings.settledWrites
         var stuck = Set<String>()
@@ -846,7 +846,7 @@ final class PadMarfaLibrary {
             switch write.verdict {
             case .refused?:
                 _ = try? await copy.queue.discard(write.id)
-            case nil, .blocked(.keySpent, _)?, .blocked(.credentialRefused, _)?:
+            case nil, .blocked(.credentialRefused, _)?:
                 break
             case .blocked?, .dead?:
                 if let taken = try? await copy.queue.withdraw(write.id), !taken.isEmpty { recoversAgain = true }

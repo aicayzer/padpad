@@ -748,15 +748,17 @@ import Testing
         return stuck
     }
 
-    @Test func aWriteStuckWithASpentKeyNeverHoldsThePadOnAnOldVersion() async throws {
+    @Test func aWriteStuckWithASpentKeyIsWithdrawnOnceItsTextIsShown() async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }
         let pad = fixture.pad
         let id = try await fixture.createSent("kept")
         let stuck = try await saveAfterASpentKey(fixture, on: id)
-        // The queue keeps it: no call takes a write with a spent key out without sending it again.
-        #expect(try await fixture.queued().contains { $0.id == stuck.id })
+        await fixture.library.recoveriesFinished()
+        #expect(try await fixture.queued().contains { $0.id == stuck.id } == false)
         let held = try #require(try await fixture.fake.copy.items.get(id))
+        #expect(held.body == "kept\nstuck")
+        #expect(pad.text == "kept\nstuck")
         pad.text += "\nlater"
         fixture.pause.fire()
         await fixture.idle()

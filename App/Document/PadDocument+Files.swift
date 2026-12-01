@@ -624,7 +624,7 @@ extension PadDocument {
                 // The name is the title of the item a pad kept in Marfa is kept in.
                 scheduleMarfaSend()
             }
-            error = nil
+            error = marfaStandingMessage
             announceFile("Renamed")
             updateTitle()
             return true

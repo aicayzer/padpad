@@ -17,6 +17,8 @@ enum PadMarfaProblem: Equatable {
     case copySetAside(keptEverything: Bool)
     /// The sign-in can't write the pads' type, or the server doesn't know it.
     case typeNotAllowed
+    /// The owner's approval of the last sign-in left out scopes PadPad asked for, such as writing the pads' type.
+    case scopesLeftOut([String])
     /// The server refused a pad's last change. The pad keeps its text.
     case refused
     /// Anything else that stopped PadPad from using Marfa.
@@ -39,6 +41,15 @@ enum PadMarfaProblem: Equatable {
         }
     }
 
+    /// What the scopes let PadPad do, in words: "write core.note" for `core.note:write`.
+    private static func described(_ scopes: [String]) -> String {
+        let named = scopes.map { scope in
+            guard let colon = scope.lastIndex(of: ":") else { return scope }
+            return "\(scope[scope.index(after: colon)...]) \(scope[..<colon])"
+        }
+        return named.formatted(.list(type: .and))
+    }
+
     var message: PadMessage {
         switch self {
         case .needsUpdate: PadMessage(text: "PadPad needs an update to work with this Marfa.", hint: "Your pads are kept on this Mac.")
@@ -50,6 +61,9 @@ enum PadMarfaProblem: Equatable {
                        hint: keptEverything ? "Your unsent changes were kept."
                            : "Some unsent changes couldn’t be read. The damaged copy is still on this Mac.")
         case .typeNotAllowed: PadMessage(text: "PadPad can’t keep pads as this type.", hint: "Choose another type in Settings.")
+        case .scopesLeftOut(let scopes):
+            PadMessage(text: "Marfa didn’t allow PadPad to \(Self.described(scopes)).",
+                       hint: "Sign in again and allow it to keep your pads in Marfa.")
         case .refused: PadMessage(text: "Marfa didn’t accept this pad’s last change.", hint: "Your text is still here.")
         case .unavailable: PadMessage(text: "PadPad can’t reach Marfa right now.", hint: "Your pads are kept on this Mac.")
         }
@@ -90,8 +104,8 @@ struct PadMarfaAnswer: Equatable, Sendable {
 }
 
 /// Why Marfa didn't take one of PadPad's writes, for an answer that won't change by itself. A blocked write the
-/// person can mend by signing in again is not one, and neither is a write held for another instance until PadPad
-/// knows the copy holds a different one.
+/// person can mend by signing in again is not one. A write held for another instance is one: Marfa holds it so only
+/// when the copy was filled from an instance other than the one the write was made for.
 enum PadMarfaFailure: Equatable, Sendable {
     case refused(needsUpdate: Bool)
     case dead
@@ -99,13 +113,12 @@ enum PadMarfaFailure: Equatable, Sendable {
     case conflict
     case held(BlockedReason)
 
-    init?(_ verdict: Verdict?, instanceDiffers: Bool) {
+    init?(_ verdict: Verdict?) {
         switch verdict {
         case .refused(let refusal)?: self = .refused(needsUpdate: refusal.code == "contract_mismatch")
         case .dead?: self = .dead
         case .conflicted(nil, _, _)?: self = .conflict
         case .blocked(.credentialRefused, _)?: return nil
-        case .blocked(.instanceChanged, _)? where !instanceDiffers: return nil
         case .blocked(let reason, _)?: self = .held(reason)
         default: return nil
         }
@@ -215,12 +228,10 @@ enum PadMarfaWrite: Sendable {
 final class PadMarfaLibrary {
     /// Opens the working copy. Tests hand back `WorkingCopy.fake`.
     typealias Opener = @Sendable (_ store: URL, _ server: Server) async throws -> WorkingCopy
-    /// Fills the copy with `types`, in both tiers, and returns the instance it was filled from.
-    typealias Hydrator = @Sendable (_ copy: WorkingCopy, _ types: [String]) async throws -> String?
+    /// Fills the copy with `types`, in both tiers.
+    typealias Hydrator = @Sendable (_ copy: WorkingCopy, _ types: [String]) async throws -> Void
     /// Sends what the copy's queue holds. Nil when the drain failed.
     typealias Drainer = @Sendable (_ copy: WorkingCopy) async -> DrainReport?
-    /// Sends again a blocked write. False when the queue didn't release it.
-    typealias Releaser = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> Bool
     /// Reads one item from the copy.
     typealias Reader = @Sendable (_ copy: WorkingCopy, _ id: String) async throws -> Item?
     /// Closes the copy. Tests keep the fake open, so it can be opened again.
@@ -286,6 +297,9 @@ final class PadMarfaLibrary {
     }
     /// Whether a sign-in is kept for the server in Settings.
     private(set) var isSignedIn = false
+    /// The scopes PadPad asked for that the owner's approval of the last sign-in on this launch left out. Empty after a
+    /// sign-out, and after a relaunch, since a sign-in read from the keychain doesn't say.
+    private(set) var scopesLeftOut: [String] = []
     /// Whether a hydration finished since the copy opened. Until then the copy may not know the pads' type yet.
     private(set) var hasHydrated = false
 
@@ -316,7 +330,6 @@ final class PadMarfaLibrary {
     @ObservationIgnored private let opener: Opener
     @ObservationIgnored private let hydrator: Hydrator
     @ObservationIgnored private let drainer: Drainer
-    @ObservationIgnored private let releaser: Releaser
     @ObservationIgnored private let reader: Reader
     @ObservationIgnored private let closer: Closer
     @ObservationIgnored private let queueReader: QueueReader
@@ -335,8 +348,6 @@ final class PadMarfaLibrary {
     @ObservationIgnored private var drainsAfterHydrating = false
     /// Whether the set-aside that made the open copy's store kept every unsent write. Nil when it wasn't set aside.
     @ObservationIgnored private var setAside: Bool?
-    /// Whether the open copy holds the instance PadPad recorded, once a hydration says which it holds.
-    @ObservationIgnored private var instance: InstanceMatch = .unknown
     /// Looks through the queue for writes Marfa didn't take. One look runs at a time; a request during it looks once
     /// more after.
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
@@ -355,7 +366,6 @@ final class PadMarfaLibrary {
     @ObservationIgnored private var held: [String: (text: PadMarfaText, order: Int)] = [:]
     @ObservationIgnored private var order = 0
 
-    private enum InstanceMatch { case unknown, matches, differs }
     @ObservationIgnored private var following: [Task<Void, Never>] = []
     @ObservationIgnored private var hydrating: Task<Void, Never>?
     /// Hydrates again after a failure, waiting longer after each one.
@@ -376,10 +386,8 @@ final class PadMarfaLibrary {
          },
          hydrator: @escaping Hydrator = { copy, types in
              _ = try await copy.hydrate(types: types, tier: .all)
-             return try? await copy.status().instanceId
          },
          drainer: @escaping Drainer = { try? await $0.queue.drain() },
-         releaser: @escaping Releaser = { try await $0.queue.release($1) },
          reader: @escaping Reader = { try await $0.items.get($1) },
          closer: @escaping Closer = { await $0.close() },
          queueReader: @escaping QueueReader = { try await $0.queue.all() },
@@ -398,7 +406,6 @@ final class PadMarfaLibrary {
         self.opener = opener
         self.hydrator = hydrator
         self.drainer = drainer
-        self.releaser = releaser
         self.reader = reader
         self.closer = closer
         self.queueReader = queueReader
@@ -514,12 +521,13 @@ final class PadMarfaLibrary {
     /// Throws a `PadSignInOutcome`.
     func signInWithBrowser() async throws {
         guard let address = settings.serverURL else { throw PadSignInOutcome.notMarfa }
+        let leftOut: [String]
         do {
-            try await signIns.signInWithBrowser(to: address, type: settings.type)
+            leftOut = Self.needed(in: try await signIns.signInWithBrowser(to: address, type: settings.type), for: settings.type)
         } catch {
             throw PadSignInOutcome(error)
         }
-        await restart()
+        await restart(leftOut: leftOut)
     }
 
     /// Starts a sign-in the person approves with a code on any device. Its `finish` opens the copy with the new
@@ -532,22 +540,39 @@ final class PadMarfaLibrary {
         } catch {
             throw PadSignInOutcome(error)
         }
+        let type = settings.type
         return PadCodeSignIn(code: started.code, address: started.address, completeAddress: started.completeAddress,
                              expiresAt: started.expiresAt, finish: { [weak self] in
+                                 let leftOut: [String]
                                  do {
-                                     try await started.finish()
+                                     leftOut = Self.needed(in: try await started.finish(), for: type)
                                  } catch {
                                      throw PadSignInOutcome(error)
                                  }
-                                 await self?.restart()
+                                 await self?.restart(leftOut: leftOut)
+                                 return leftOut
                              })
     }
 
-    /// Opens the copy again with the sign-in kept now. The queue stays in the store.
-    private func restart() async {
+    /// The scopes among those an approval left out that PadPad needs. The package adds `offline_access` to every
+    /// request, and PadPad writes without it.
+    private nonisolated static func needed(in leftOut: [String], for type: String) -> [String] {
+        leftOut.filter { !SystemPadSignIns.lacks(type, in: [$0]) }
+    }
+
+    /// Opens the copy again with the sign-in kept now. The queue stays in the store. After a sign-in, `leftOut` is
+    /// what its approval left out, which the pads show until a later sign-in or sign-out.
+    private func restart(leftOut: [String]? = nil) async {
         await closeCopy()
-        problem = nil
+        if let leftOut { scopesLeftOut = leftOut }
+        problem = standingProblem
         start()
+    }
+
+    /// The problem that stays while the server answers.
+    private var standingProblem: PadMarfaProblem? {
+        if let setAside { return .copySetAside(keptEverything: setAside) }
+        return scopesLeftOut.isEmpty ? nil : .scopesLeftOut(scopesLeftOut)
     }
 
     /// The open copy, waiting for it while it opens. Nil while signed out or when it couldn't open.
@@ -615,7 +640,7 @@ final class PadMarfaLibrary {
     /// The server answers again, so a problem it caused is over. A replaced copy stays said while it is open.
     private func serverAnswered() {
         guard problem != .storeDamaged else { return }
-        problem = setAside.map { .copySetAside(keptEverything: $0) }
+        problem = standingProblem
     }
 
     /// The types the copy holds: those the sign-in reaches by name, and always the pads' type.
@@ -643,10 +668,10 @@ final class PadMarfaLibrary {
         let generation = generation
         hydrating = Task { [weak self] in
             do {
-                let instance = try await hydrator(copy, types)
+                try await hydrator(copy, types)
                 guard let self, self.generation == generation else { return }
                 self.hydrating = nil
-                await self.hydrated(copy, from: instance)
+                self.hydrated(copy)
             } catch {
                 guard let self, self.generation == generation else { return }
                 self.hydrating = nil
@@ -669,26 +694,12 @@ final class PadMarfaLibrary {
         }
     }
 
-    /// Records the instance the copy was filled from. Writes held for another instance go to the server once PadPad
-    /// knows the copy holds the instance it recorded before, and the store never held another; otherwise they are
-    /// shown again, and that decision stands: none is sent later. Then sends what the queue holds and lets the pad
-    /// send what waited for the type.
-    private func hydrated(_ copy: WorkingCopy, from instance: String?) async {
+    /// Sends what the queue holds and lets the pad send what waited for the type. Marfa itself sends a write carried
+    /// from a set-aside store when the copy was filled from the instance the write was made for, and holds it for
+    /// another instance otherwise, which PadPad shows as not taken.
+    private func hydrated(_ copy: WorkingCopy) {
         hasHydrated = true
         hydrationFailures = 0
-        if let instance {
-            let recorded = settings.lastInstance
-            self.instance = recorded == instance && !settings.instanceChanged ? .matches : .differs
-            if let recorded, recorded != instance { settings.instanceChanged = true }
-            settings.lastInstance = instance
-        }
-        if self.instance == .matches, let writes = try? await copy.queue.all() {
-            let settled = settings.settledWrites
-            for write in writes where !settled.contains(write.id) {
-                guard case .blocked(.instanceChanged, _)? = write.verdict else { continue }
-                _ = try? await releaser(copy, write.id)
-            }
-        }
         guard self.copy === copy else { return }
         // Said again, since a failed hydration may have replaced the message.
         if let setAside { problem = .copySetAside(keptEverything: setAside) }
@@ -736,10 +747,7 @@ final class PadMarfaLibrary {
 
     /// Why Marfa didn't take a write with this answer, or nil when it took it or may still.
     func failure(of verdict: Verdict?) -> PadMarfaFailure? {
-        let failure = PadMarfaFailure(verdict, instanceDiffers: instance == .differs)
-        // Its text is about to be shown as not taken, so no later hydration may send it, or any write held like it.
-        if failure == .held(.instanceChanged), !settings.instanceChanged { settings.instanceChanged = true }
-        return failure
+        PadMarfaFailure(verdict)
     }
 
     /// The one way a write Marfa didn't take leaves the queue, the look through the queue included: its text is safe
@@ -755,9 +763,9 @@ final class PadMarfaLibrary {
         return settling
     }
 
-    /// The settled writes in `writes` that never go to the server: one Marfa answered without taking that stays in the
-    /// queue because no call takes it out without sending it again, such as one sent with a spent key, and an
-    /// unanswered one that waits on it. A write blocked only until a sign-in goes again, so it isn't one.
+    /// The settled writes in `writes` that never go to the server: one Marfa answered without taking that is still in
+    /// the queue until a look through it withdraws it, and an unanswered one that waits on it. A write blocked only
+    /// until a sign-in goes again, so it isn't one.
     func stuck(_ writes: [QueuedWrite]) -> Set<String> {
         let settled = settings.settledWrites
         var stuck = Set<String>()
@@ -846,7 +854,7 @@ final class PadMarfaLibrary {
             switch write.verdict {
             case .refused?:
                 _ = try? await copy.queue.discard(write.id)
-            case nil, .blocked(.keySpent, _)?, .blocked(.credentialRefused, _)?:
+            case nil, .blocked(.credentialRefused, _)?:
                 break
             case .blocked?, .dead?:
                 if let taken = try? await copy.queue.withdraw(write.id), !taken.isEmpty { recoversAgain = true }
@@ -954,6 +962,17 @@ final class PadMarfaLibrary {
         var steps: [(order: Int, apply: (inout [String: PadMarfaFields]) -> Void)] = held.map { id, entry in
             (entry.order, { $0[id] = PadMarfaFields(entry.text) })
         }
+        // A write waiting on one Marfa didn't take, or on an unanswered one the caller leaves out, goes with it, so it
+        // never counts.
+        var doomed = Set<String>()
+        for (id, entry) in mirror.sorted(by: { $0.value.order < $1.value.order }) {
+            let verdict = entry.write.verdict
+            let unanswered = verdict == nil || verdict.map { if case .blocked = $0 { true } else { false } } == true
+            if PadMarfaFailure(verdict) != nil || (unanswered && excluding.contains(id))
+                || !doomed.isDisjoint(with: entry.write.dependsOn) {
+                doomed.insert(id)
+            }
+        }
         for id in writes {
             guard let (write, place) = mirror[id], let target = write.itemId else { continue }
             let carried = PadMarfaFields(write, fields: fields)
@@ -963,8 +982,7 @@ final class PadMarfaLibrary {
             case .conflicted(let copy?, _, _)?:
                 steps.append((place, { $0[copy] = $0[target, default: PadMarfaFields()].taking(carried) }))
             case nil, .blocked?:
-                guard !excluding.contains(id), !settled.contains(id),
-                      PadMarfaFailure(write.verdict, instanceDiffers: instance == .differs) == nil else { continue }
+                guard !excluding.contains(id), !settled.contains(id), !doomed.contains(id) else { continue }
                 steps.append((place, { $0[target, default: PadMarfaFields()].take(carried) }))
             default:
                 continue
@@ -986,13 +1004,17 @@ final class PadMarfaLibrary {
         }
     }
 
-    /// Takes the answers a read of the queue shows. A write that left the queue goes, unless it was queued during the
+    /// Takes each write as a read of the queue shows it, such as an edit the core moved onto a conflict's copy, keeping
+    /// its place and any answer that settled it. A write that left the queue goes, unless it was queued during the
     /// read or is the latest Marfa took for its item.
     private func refresh(from writes: [QueuedWrite], readSince start: Int) {
         let present = Set(writes.map(\.id))
         for write in writes {
-            if mirror[write.id] != nil {
-                if let verdict = write.verdict { record(verdict, for: write.id) }
+            if var entry = mirror[write.id] {
+                let known = entry.write.verdict
+                entry.write = write
+                if Self.isSettled(known) || write.verdict == nil { entry.write.verdict = known }
+                mirror[write.id] = entry
             } else if let verdict = write.verdict {
                 early[write.id] = verdict
             }
@@ -1120,6 +1142,7 @@ final class PadMarfaLibrary {
         held = [:]
         _ = onLocalDraft?(false)
         settings.forgetCopy()
+        scopesLeftOut = []
         problem = nil
         return .signedOut
     }
@@ -1157,7 +1180,6 @@ final class PadMarfaLibrary {
         hydrationFailures = 0
         drainsAfterHydrating = false
         setAside = nil
-        instance = .unknown
         self.copy = nil
         hasHydrated = false
         if let copy { await closer(copy) }

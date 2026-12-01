@@ -40,6 +40,7 @@ import Testing
                     return
                 }
                 seedTally.add(walk)
+                if walk.unmodeled != nil { seedTally.unmodeled += 1 }
             }
             print("Interleavings from seed \(seed): \(Self.walks) walks of \(Self.length) random steps, \(seedTally.description)")
             tally.add(seedTally)
@@ -57,6 +58,7 @@ import Testing
         #expect(tally.lateReads > 0)
         #expect(tally.answeredDuringQueueRead > 0)
         #expect(tally.answeredDuringWrite > 0)
+        #expect(tally.unmodeled * 4 < Self.seeds.count * Self.walks, "too few walks reach the end the fake can model")
     }
 
     /// Walks that reach each way PadPad once broke a promise.
@@ -74,7 +76,8 @@ import Testing
         // Marfa stops trying a write on the pad the person is looking at, and the person saves again.
         [.typeBelow, .pause, .block, .type, .save, .take],
         [.typeBelow, .pause, .take, .typeBelow, .pause, .dead, .quit, .save, .take],
-        // Marfa stops trying a send typed over another device's rename, and the person saves again.
+        // Marfa stops trying a send typed over another device's rename, and the person saves again. The held row shows
+        // the unanswered save over the rename, so an edit after it that went on the held version would overwrite it.
         [.typeBelow, .pause, .take, .editBody, .type, .rename, .pause, .dead, .save, .type, .pause],
         // Marfa turns off before it answers the draft, the draft clears, and then Marfa refuses it.
         [.typeBelow, .pause, .off, .clear, .refuse],
@@ -115,6 +118,7 @@ import Testing
         let walk = try await Walk()
         defer { walk.cleanUp() }
         if let failure = try await walk.run(steps) { Issue.record("\(failure)") }
+        #expect(walk.unmodeled == nil, "the fake can't model this walk: \(walk.unmodeled ?? "")")
     }
 }
 
@@ -188,6 +192,8 @@ struct WalkTally: CustomStringConvertible {
     var lateReads = 0
     var answeredDuringQueueRead = 0
     var answeredDuringWrite = 0
+    /// Walks that stopped where the fake can't follow the core.
+    var unmodeled = 0
     var verdicts: [String: Int] = [:]
 
     @MainActor mutating func add(_ walk: Walk) {
@@ -219,6 +225,7 @@ struct WalkTally: CustomStringConvertible {
         lateReads += other.lateReads
         answeredDuringQueueRead += other.answeredDuringQueueRead
         answeredDuringWrite += other.answeredDuringWrite
+        unmodeled += other.unmodeled
         verdicts.merge(other.verdicts, uniquingKeysWith: +)
     }
 
@@ -230,7 +237,8 @@ struct WalkTally: CustomStringConvertible {
             + "\(answeredDuringQueueRead) answers while a send read the queue, "
             + "\(answeredDuringWrite) answers before the pad learned of its write, "
             + "\(lateCopies) conflict copies read late (\(lateReads) late reads), "
-            + "\(recovered) drafts shown again; PadPad's writes answered: \(answers)"
+            + "\(recovered) drafts shown again, \(unmodeled) walks stopped where the fake can't follow the core; "
+            + "PadPad's writes answered: \(answers)"
     }
 }
 
@@ -384,6 +392,9 @@ final class Walk {
     private(set) var answeredDuringWrite = 0
     /// A promise broken in the middle of a step, which the next check reports.
     private var broken: String?
+    /// Why the walk stopped early: the fake refused a drain it can't answer as the core does, such as a conflict whose
+    /// copy a later edit of PadPad's continues (`edit-follows-copy`). What the walk did up to there still holds.
+    private(set) var unmodeled: String?
 
     init() async throws {
         fixture = try await MarfaFixture(destination: .feed, reopens: true)
@@ -403,7 +414,12 @@ final class Walk {
     /// promise.
     func run(_ steps: [WalkStep]) async throws -> String? {
         for (index, step) in steps.enumerated() {
-            if try await perform(step) { performed += 1 } else { skipped += 1 }
+            do {
+                if try await perform(step) { performed += 1 } else { skipped += 1 }
+            } catch is FakeCopyError where unmodeled != nil {
+                return nil
+            }
+            if unmodeled != nil { return nil }
             if let broken = try await check(final: false) { return "after step \(index + 1) (\(step.rawValue)): \(broken)" }
         }
         if isOff {
@@ -414,7 +430,12 @@ final class Walk {
             _ = try await perform(.readCopy)
             if let broken = try await check(final: false) { return "after reading the copies conflicts made: \(broken)" }
         }
-        for _ in 0..<3 { try await drain(.take) }
+        do {
+            for _ in 0..<3 { try await drain(.take) }
+        } catch is FakeCopyError where unmodeled != nil {
+            return nil
+        }
+        if unmodeled != nil { return nil }
         if let broken = try await check(final: true) { return "after the last answers: \(broken)" }
         return nil
     }
@@ -626,12 +647,22 @@ final class Walk {
     private func answer(_ outcome: ModelServer.Outcome) async throws -> Bool {
         server.outcome = outcome
         defer { server.outcome = .hold }
-        let report = try await fixture.fake.copy.queue.drain()
+        let report = try await drainFake()
         let answered = report.verdicts.map(\.id)
         for id in answered {
             try await waitUntil("the pad to hear the answer to \(id)") { [fixture] in fixture.answers.contains(id) }
         }
         return !answered.isEmpty
+    }
+
+    /// Drains the fake, noting where it refuses to answer as the core would.
+    private func drainFake() async throws -> DrainReport {
+        do {
+            return try await fixture.fake.copy.queue.drain()
+        } catch let error as FakeCopyError {
+            unmodeled = unmodeled ?? error.localizedDescription
+            throw error
+        }
     }
 
     /// Another device changes the item's text while the pad sends two edits on the version it read. Marfa takes the
@@ -648,10 +679,18 @@ final class Walk {
         server.markForeign(write.id)
         pendingTheirs[write.id] = word
         elsewhere += 1
-        for _ in 0..<2 {
+        for round in 0..<2 {
             let typedWord = token("t")
             typed.append(typedWord)
-            pad.text += "\n\(typedWord)"
+            if round == 0 {
+                pad.text += "\n\(typedWord)"
+            } else {
+                // The second edit also changes the title, which the conflict didn't copy, so it doesn't continue onto
+                // the copy, which the fake can't model.
+                var lines = pad.text.components(separatedBy: "\n")
+                lines[0] += " \(typedWord)"
+                pad.text = lines.joined(separator: "\n")
+            }
             fixture.pause.fire()
             await fixture.idle()
         }
@@ -714,7 +753,7 @@ final class Walk {
         defer { server.outcome = .hold }
         var answered: [String] = []
         for _ in 0..<4 {
-            let report = try await fixture.fake.copy.queue.drain()
+            let report = try await drainFake()
             answered += report.verdicts.map(\.id)
             var conflicts = server.takeConflicts()
             guard !conflicts.isEmpty else { break }
@@ -840,18 +879,46 @@ final class Walk {
             }) {
                 return "the pad counts its text as safe in Marfa but \(word) is only in a write Marfa didn’t take"
             }
+            // Another device may have renamed the item since Marfa took the pad's title, which leaves nothing lost.
+            if !pad.marfaTitle.isEmpty, !(pending + taken()).contains(pad.marfaTitle) {
+                return "the pad counts its title “\(pad.marfaTitle)” as safe in Marfa but only a write Marfa didn’t take holds it"
+            }
         }
         return nil
     }
 
-    /// The text of writes that may still reach the server: unanswered, or held back by something other than a failure.
-    private func unsettled() -> [String] {
+    /// The text of the pad's writes Marfa took.
+    private func taken() -> [String] {
         fixture.fake.writes.filter { write in
+            guard !server.isForeign(write.id) else { return false }
             switch write.verdict {
-            case nil, .blocked(.credentialRefused, _)?: true
-            default: false
+            case .accepted?, .merged?, .conflicted(_?, _, _)?: return true
+            default: return false
             }
         }.flatMap { write in
+            (write.body["properties"]?.object?.members ?? []).compactMap(\.value.string)
+        }
+    }
+
+    /// The text of writes that may still reach the server: unanswered, or held back by something other than a failure,
+    /// not let go, and not waiting on a write that won't reach it.
+    private func unsettled() -> [String] {
+        let settled = fixture.library.settings.settledWrites
+        var stopped = Set<String>()
+        var pending: [QueuedWrite] = []
+        for write in fixture.fake.writes {
+            if PadMarfaFailure(write.verdict) != nil || !stopped.isDisjoint(with: write.dependsOn) {
+                stopped.insert(write.id)
+                continue
+            }
+            switch write.verdict {
+            case nil, .blocked(.credentialRefused, _)?:
+                if !settled.contains(write.id) { pending.append(write) }
+            default:
+                break
+            }
+        }
+        return pending.flatMap { write in
             (write.body["properties"]?.object?.members ?? []).compactMap(\.value.string)
         }
     }

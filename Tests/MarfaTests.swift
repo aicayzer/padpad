@@ -271,7 +271,8 @@ import Testing
         let updates = fixture.fake.writes.filter { $0.kind == .updateItem }
         #expect(updates.count == 4)
         #expect(fixture.fake.writes.allSatisfy { $0.verdict == .accepted })
-        #expect(updates.map(\.baseVersion) == [0, 0, 3, 4])
+        // The fake moves the two edits queued behind the create onto the version its answer made.
+        #expect(updates.map(\.baseVersion) == [1, 1, 3, 4])
     }
 
     @Test func theCopyForgetsWritesOnceThePadHandledTheirAnswers() async throws {
@@ -454,6 +455,52 @@ import Testing
         _ = await fixture.pad.marfaSending?.value
         #expect(fixture.pad.error == PadMarfaProblem.typeNotAllowed.message)
         #expect(fixture.fake.writes.isEmpty)
+    }
+
+    /// What the owner's approval left out stays said while the server answers, until a sign-in that holds it all.
+    @Test(arguments: [false, true])
+    func aSignInWhoseApprovalLeftOutAScopeSaysSo(_ withCode: Bool) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let library = fixture.library
+        func signIn() async throws {
+            if withCode { _ = try await library.startCodeSignIn().finish() } else { try await library.signInWithBrowser() }
+            try await waitUntil("the copy to open") { library.copy != nil }
+        }
+        fixture.signIns.leftOut = ["core.note:write"]
+        try await signIn()
+        #expect(library.scopesLeftOut == ["core.note:write"])
+        #expect(library.problem == .scopesLeftOut(["core.note:write"]))
+        #expect(fixture.pad.error?.text == "Marfa didn’t allow PadPad to write core.note.")
+        #expect(fixture.pad.error?.hint == "Sign in again and allow it to keep your pads in Marfa.")
+        fixture.fake.send(Change(origin: .serverReachable, itemId: nil, edgeId: nil))
+        await fixture.idle()
+        #expect(library.problem == .scopesLeftOut(["core.note:write"]))
+        fixture.signIns.leftOut = []
+        try await signIn()
+        #expect(library.scopesLeftOut.isEmpty)
+        #expect(library.problem == nil)
+    }
+
+    /// The package adds `offline_access` to every request; PadPad can write without it, so it says nothing of it.
+    @Test(arguments: [false, true])
+    func aSignInLackingOnlyScopesPadPadDoesNotNeedSaysNothing(_ withCode: Bool) async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let library = fixture.library
+        func signIn() async throws {
+            if withCode { _ = try await library.startCodeSignIn().finish() } else { try await library.signInWithBrowser() }
+            try await waitUntil("the copy to open") { library.copy != nil }
+        }
+        fixture.signIns.leftOut = ["offline_access"]
+        try await signIn()
+        #expect(library.scopesLeftOut.isEmpty)
+        #expect(library.problem == nil)
+        #expect(fixture.pad.error == nil)
+        fixture.signIns.leftOut = ["offline_access", "core.note:write"]
+        try await signIn()
+        #expect(library.problem == .scopesLeftOut(["core.note:write"]))
+        #expect(fixture.pad.error?.text == "Marfa didn’t allow PadPad to write core.note.")
     }
 
     @Test func aContractMismatchSaysPadPadNeedsAnUpdate() {
@@ -788,6 +835,39 @@ import Testing
 
     /// The reviewer's case: the server answered the pad's write with a conflict and took another device's change,
     /// but the pad hears the answers late. It follows the copy from the queue, never the other device's text.
+    /// The core moves an edit that continues a conflicted one onto the copy the conflict made (marfa#3692), which the
+    /// fake refuses to model, so the queue read stands in for it. The pad's text counts as safe on the copy once a read
+    /// shows the edit there.
+    @Test func anEditTheCoreMovedOntoAConflictsCopyCountsThere() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let copy = try await fixture.serverItem("two")
+        let id = try await fixture.createSent("one")
+        fixture.fake.verdict = { _ in nil }
+        for text in ["two", "three"] {
+            pad.text = text
+            fixture.pause.fire()
+            await fixture.idle()
+        }
+        let updates = fixture.updates(on: id)
+        try #require(updates.count == 2)
+        let (first, second) = (updates[0].id, updates[1].id)
+        fixture.reads.queueShows = { write in
+            var shown = write
+            if write.id == first { shown.verdict = .conflicted(siblingId: copy, fields: ["body"]) }
+            if write.id == second { shown.itemId = copy }
+            return shown
+        }
+        let library = fixture.library
+        let working = try #require(await library.workingCopy())
+        _ = try await library.queuedWrites(in: working)
+        let link = try #require(pad.marfaLink)
+        let fields = try #require(link.fields)
+        #expect(library.latest(on: copy, among: link.writes, fields: fields)?.body == "three")
+        #expect(library.latest(on: id, among: link.writes, fields: fields)?.body == "one")
+    }
+
     @Test func aConflictNotYetHeardIsFollowedInsteadOfAnotherDevicesText() async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }
@@ -801,7 +881,7 @@ import Testing
         let mine = try #require(fixture.updates(on: id).last)
         fixture.gate.holding = true
         fixture.fake.verdict = { $0.id == mine.id ? .conflicted(siblingId: copy, fields: ["body"]) : .accepted }
-        try await fixture.editElsewhere(id, body: "theirs")
+        try await fixture.editElsewhere(id, body: "theirs", title: "theirs")
         #expect(try await fixture.fake.copy.items.get(id)?.body == "theirs")
         _ = await pad.reconcileWithMarfa()?.value
         await fixture.idle()
@@ -1328,6 +1408,7 @@ final class ScriptedSignIns: PadSignIns {
         var signOuts = 0
         var failSignOut = false
         var failLookup = false
+        var leftOut: [String] = []
     }
 
     private let state: Mutex<State>
@@ -1349,6 +1430,12 @@ final class ScriptedSignIns: PadSignIns {
 
     func use(_ server: Server?) { state.withLock { $0.server = server } }
 
+    /// The scopes the next sign-ins' approvals leave out.
+    var leftOut: [String] {
+        get { state.withLock { $0.leftOut } }
+        set { state.withLock { $0.leftOut = newValue } }
+    }
+
     func server(at address: URL) throws -> Server? {
         try state.withLock {
             if $0.failLookup { throw CocoaError(.fileReadNoPermission) }
@@ -1356,10 +1443,12 @@ final class ScriptedSignIns: PadSignIns {
         }
     }
     func scopes(at address: URL) throws -> [String]? { nil }
-    @MainActor func signInWithBrowser(to address: URL, type: String) async throws {}
+    @MainActor func signInWithBrowser(to address: URL, type: String) async throws -> [String] { leftOut }
 
     func startCodeSignIn(to address: URL, type: String) async throws -> PadCodeSignIn {
-        PadCodeSignIn(code: "ABCD-EFGH", address: address, completeAddress: nil, expiresAt: .distantFuture, finish: {})
+        let leftOut = leftOut
+        return PadCodeSignIn(code: "ABCD-EFGH", address: address, completeAddress: nil, expiresAt: .distantFuture,
+                             finish: { leftOut })
     }
 
     func signOut(of address: URL) async throws -> SignOutOutcome {
@@ -1373,7 +1462,7 @@ final class ScriptedSignIns: PadSignIns {
 }
 
 /// What the library did to the store, in order: "unsent", "set aside", "open", "open failed", "hydrate",
-/// "hydrate failed", "release", "drain".
+/// "hydrate failed", "drain".
 final class EventLog: Sendable {
     private let events = Mutex<[String]>([])
 
@@ -1461,6 +1550,8 @@ final class ScriptedReads {
     var hidden: Set<String> = []
     /// Runs after the library read the copy's queue, before it acts on what it read.
     var queueAfter: (@MainActor () async throws -> Void)?
+    /// Changes each write the queue read shows, as the core would and the fake can't.
+    var queueShows: (@MainActor (QueuedWrite) -> QueuedWrite)?
     /// Runs before a pad's write is queued. Throwing stops the write.
     var writeBefore: (@MainActor (PadMarfaWrite) async throws -> Void)?
     /// Runs after a pad's write is queued, before the pad learns of it.
@@ -1474,8 +1565,9 @@ final class ScriptedReads {
     }
 
     func readQueue(of copy: WorkingCopy) async throws -> [QueuedWrite] {
-        let writes = try await copy.queue.all()
+        var writes = try await copy.queue.all()
         try await queueAfter?()
+        if let queueShows { writes = writes.map(queueShows) }
         return writes
     }
 
@@ -1549,8 +1641,7 @@ struct MarfaFixture {
     var pad: PadDocument { workspace.quickPad }
 
     /// `unsent` is what the store holds before the library starts, `openFailures` what the first opens throw and
-    /// `hydrateFailures` what the first hydrations throw. Each hydration says it filled the copy from `instance`, and
-    /// `recordedInstance` is the one PadPad recorded before. `before` runs on the fake before the library starts.
+    /// `hydrateFailures` what the first hydrations throw. `before` runs on the fake before the library starts.
     /// Unless `hydrates` is false, it waits for the copy to hydrate when Marfa is on.
     ///
     /// `relaunching` starts PadPad again over an earlier fixture's copy and settings, as after quitting: a new
@@ -1561,8 +1652,7 @@ struct MarfaFixture {
     init(destination: PadMarfaDestination, type: String = PadMarfaSettings.defaultType, signedIn: Bool = true,
          failLookup: Bool = false, unsent: (pads: Int, writes: Int) = (0, 0), openFailures: [any Error] = [],
          setAside: Bool = true,
-         hydrateFailures: [any Error] = [], instance: String? = "instance-1", recordedInstance: String? = nil,
-         instanceChanged: Bool = false, drain: FixtureDrain = .logged, reopens: Bool = false,
+         hydrateFailures: [any Error] = [], drain: FixtureDrain = .logged, reopens: Bool = false,
          relaunching previous: MarfaFixture? = nil,
          before: (@MainActor (FakeCopy) async throws -> Void)? = nil, hydrates: Bool = true) async throws {
         let fake: FakeCopy
@@ -1585,8 +1675,6 @@ struct MarfaFixture {
             settings.server = "https://marfa.example.com"
             settings.destination = destination
             settings.setType(type)
-            settings.lastInstance = recordedInstance
-            settings.instanceChanged = instanceChanged
         }
         self.fake = fake
         signIns = ScriptedSignIns(server: signedIn ? try Server(url: URL(string: settings.server)!, key: "test-key") : nil)
@@ -1616,7 +1704,6 @@ struct MarfaFixture {
                                           throw failure
                                       }
                                       log.record("hydrate")
-                                      return instance
                                   },
                                   drainer: { copy in
                                       log.record("drain")
@@ -1633,10 +1720,6 @@ struct MarfaFixture {
                                           log.record("drain canceled")
                                           return nil
                                       }
-                                  },
-                                  releaser: { _, _ in
-                                      log.record("release")
-                                      return true
                                   },
                                   reader: { copy, id in try await reads.read(id, in: copy) },
                                   closer: { copy in if !reopens { await copy.close() } },
@@ -1755,9 +1838,13 @@ struct MarfaFixture {
     }
 
     /// Changes the item as another device would: the server takes the change and the copy holds its answer.
-    func editElsewhere(_ id: String, body: String) async throws {
+    /// Another device's edit. The fake keeps it in PadPad's own queue, so one that changes only fields a conflicted edit
+    /// of PadPad's copied would continue onto the copy, which the fake can't model; a `title` keeps it apart.
+    func editElsewhere(_ id: String, body: String, title: String? = nil) async throws {
         let held = try #require(try await fake.copy.items.get(id))
-        let write = try await fake.copy.items.update(id, Edit(properties: ["body": .string(body)], baseVersion: held.version))
+        var edit = Edit(properties: ["body": .string(body)], baseVersion: held.version)
+        if let title { edit.properties["title"] = .string(title) }
+        let write = try await fake.copy.items.update(id, edit)
         try await drain()
         guard !gate.holding, fake.writes.contains(where: { $0.id == write.id && $0.verdict != nil }) else { return }
         try await heard(write.id)

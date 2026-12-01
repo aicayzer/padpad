@@ -43,16 +43,6 @@ final class PadMarfaSettings {
     private(set) var tags: [String]
     /// Properties set on every new pad's item. PadPad's own title and body win over these.
     private(set) var properties: JSONObject
-    /// The instance the copy was last hydrated from. A copy set aside without saying its instance holds writes made for
-    /// this one.
-    var lastInstance: String? {
-        didSet { defaults.set(lastInstance, forKey: Keys.lastInstance) }
-    }
-    /// The copy was once hydrated from another instance than before, so its queue may hold writes made for an earlier
-    /// one, or PadPad showed writes held for another instance as not taken. Either way, no such write is sent.
-    var instanceChanged: Bool {
-        didSet { defaults.set(instanceChanged, forKey: Keys.instanceChanged) }
-    }
     /// Writes whose text PadPad shows elsewhere: in a file, a draft or a pad that keeps it. They leave the queue once
     /// Marfa stops trying them, and are never shown again. Read and written straight from the defaults, so a write
     /// settled just before quitting is known at the next launch.
@@ -77,10 +67,8 @@ final class PadMarfaSettings {
         static let tags = "pad.marfa.tags"
         static let properties = "pad.marfa.properties"
         static let tag = "pad.marfa.tag"
-        static let lastInstance = "pad.marfa.lastInstance"
-        static let instanceChanged = "pad.marfa.instanceChanged"
         static let settledWrites = "pad.marfa.settledWrites"
-        static let all = [destination, server, type, tags, properties, tag, lastInstance, instanceChanged, settledWrites]
+        static let all = [destination, server, type, tags, properties, tag, settledWrites]
     }
 
     init(defaults: UserDefaults) {
@@ -93,8 +81,6 @@ final class PadMarfaSettings {
         properties = defaults.string(forKey: Keys.properties).flatMap { try? JSONObject(json: $0) } ?? [:]
         let storedTag = defaults.string(forKey: Keys.tag)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         tag = storedTag.isEmpty ? Self.defaultTag : storedTag
-        lastInstance = defaults.string(forKey: Keys.lastInstance)
-        instanceChanged = defaults.bool(forKey: Keys.instanceChanged)
     }
 
     /// The server as an address PadPad can sign in to, or nil while there is none.
@@ -136,8 +122,6 @@ final class PadMarfaSettings {
 
     /// Forgets what PadPad knew of the copy, once the copy is removed.
     func forgetCopy() {
-        lastInstance = nil
-        instanceChanged = false
         settledWrites = []
     }
 

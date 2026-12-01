@@ -449,7 +449,7 @@ final class ModelServer: Sendable {
             held.rows[id] = Row(version: 1, history: [1: properties.filter { !$0.value.isEmpty }])
             return .accepted
         case .updateItem:
-            guard var row = held.rows[id] else { return .refused(Refusal(reason: "no such item", code: "not_found")) }
+            guard var row = held.rows[id] else { return .refused(Refusal(reason: "item_not_found", code: "item_not_found")) }
             let base = write.baseVersion.map { Int($0) } ?? row.version
             let read = row.history[base] ?? row.fields
             let current = row.fields

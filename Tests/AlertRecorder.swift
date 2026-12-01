@@ -11,12 +11,23 @@ final class AlertRecorder {
 
     var last: PadAlert? { alerts.last }
 
+    /// While true, each alert stays open until `answer()`, as a person reading it would leave it.
+    var waits = false
+    private var open: [@MainActor (Bool) -> Void] = []
+
     var present: PadAlert.Presenter {
         { [self] alert, window, completion in
             alerts.append(alert)
             windows.append(window)
-            completion(confirms)
+            if waits { open.append(completion) } else { completion(confirms) }
         }
+    }
+
+    /// Answers the alerts left open, with `confirms`.
+    func answer() {
+        let answering = open
+        open = []
+        for completion in answering { completion(confirms) }
     }
 }
 

@@ -479,7 +479,9 @@ extension PadDocument {
     func becomeLocalDraft(keepingItem: Bool) -> Task<Bool, Never>? {
         guard keepingItem else {
             marfaPause.cancel()
-            if marfaLink != nil {
+            if let link = marfaLink {
+                // The copy went with any move to the Trash Marfa hadn't taken, so the pad no longer says it moved.
+                if link.trashedHere, error == Self.movedToTrash { error = nil }
                 savedText = ""
                 marfaLink = nil
             }
@@ -879,7 +881,8 @@ extension PadDocument {
     /// yet, which can move it to a copy a conflict made, and reloads another device's text only while none of its own
     /// writes is unanswered.
     private func reconcile(_ link: PadMarfaLink, through marfa: PadMarfaLibrary) async -> Bool {
-        guard !link.deletedElsewhere, let copy = await marfa.workingCopy() else { return true }
+        guard let copy = await marfa.workingCopy() else { return true }
+        if link.deletedElsewhere, !(await noteCameBack(link, in: copy, through: marfa)) { return true }
         let ownWritesPending = await settleQueue(of: link, in: copy, through: marfa)
         guard link === marfaLink, keepsInMarfa, let id = link.itemID, !link.deletedElsewhere else { return true }
         let row: Item?
@@ -942,28 +945,61 @@ extension PadDocument {
     }
 
     /// Before its note moves to the Trash, a pad showing text Marfa doesn't hold yet stops sending and keeps that
-    /// text, unsaved, as when the note is deleted elsewhere: Save keeps it as a new note. A send already on its way
-    /// finishes first, so its write goes before the move. Returns what undoes it, if the move can't be queued.
-    func keepTextThroughTrash() async -> (@MainActor () -> Void)? {
+    /// text, unsaved, as when the note is deleted elsewhere: Save keeps it as a new note. It runs `move`, which queues
+    /// the move, as a step of the pad's own sends, so a send already on its way finishes first and its write goes
+    /// before the move, and a send that comes later finds the pad stopped. If `move` throws, the pad goes on as it was
+    /// and the error is thrown again. If Marfa later lets the move go, or the note is restored, the pad goes on in the
+    /// note once the copy holds it again (`noteCameBack`).
+    func keepTextThroughTrash(while move: @escaping @MainActor @Sendable () async throws -> Void) async throws {
         marfaPause.cancel()
-        _ = await marfaSending?.value
-        guard let link = marfaLink else { return nil }
-        marfaPause.cancel()
-        let wasDeleted = link.deletedElsewhere, wasTrashed = link.trashedHere
-        link.deletedElsewhere = true
-        link.trashedHere = true
-        let saved = savedText, shown = error
-        savedText = ""
-        notice = nil
-        error = Self.movedToTrash
-        return { [weak self, weak link] in
-            guard let self, let link else { return }
-            link.deletedElsewhere = wasDeleted
-            link.trashedHere = wasTrashed
-            savedText = saved
-            error = shown
-            scheduleMarfaSend()
+        let previous = marfaSending
+        let step = Task { [weak self] () -> (any Error)? in
+            _ = await previous?.value
+            guard let self, let link = self.marfaLink else {
+                do { try await move() } catch { return error }
+                return nil
+            }
+            self.marfaPause.cancel()
+            let wasDeleted = link.deletedElsewhere, wasTrashed = link.trashedHere
+            let saved = self.savedText, shown = self.error
+            link.deletedElsewhere = true
+            link.trashedHere = true
+            self.savedText = ""
+            self.notice = nil
+            self.error = Self.movedToTrash
+            do {
+                try await move()
+                return nil
+            } catch {
+                link.deletedElsewhere = wasDeleted
+                link.trashedHere = wasTrashed
+                if link === self.marfaLink {
+                    self.savedText = saved
+                    self.error = shown
+                    self.scheduleMarfaSend()
+                }
+                return error
+            }
         }
+        marfaSending = Task {
+            _ = await step.value
+            return true
+        }
+        if let error = await step.value { throw error }
+    }
+
+    /// The note a pad stopped sending to is back in the copy: Marfa didn't take the move to the Trash PadPad queued, or
+    /// the note was restored. The pad leaves the deleted state, keeps its text, and goes on in the note as before, so a
+    /// later send or Save updates the note. True when it went on.
+    private func noteCameBack(_ link: PadMarfaLink, in copy: WorkingCopy, through marfa: PadMarfaLibrary) async -> Bool {
+        guard link === marfaLink, keepsInMarfa, let id = link.itemID, !link.awaitingCopy else { return false }
+        guard let row = try? await marfa.item(id, in: copy), row.state != .trashed,
+              isCurrent(link, on: id), link.deletedElsewhere else { return false }
+        link.deletedElsewhere = false
+        link.trashedHere = false
+        if error == Self.movedToTrash || error == Self.deletedElsewhere { error = marfaStandingMessage }
+        if marfaHoldsText() { savedText = text } else { scheduleMarfaSend() }
+        return true
     }
 
     private func markDeletedElsewhere(_ link: PadMarfaLink) {

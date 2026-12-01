@@ -1256,6 +1256,7 @@ import Testing
         #expect(window.text == "Trip\nfirst\nmore")
         #expect(fixture.fake.writes.count == before, "opening the note queued a write")
         #expect(!window.marfaHoldsText(), "the window counted a settled edit's text as safe")
+        #expect(window.isDirty, "the window showed unsafe text as saved")
         #expect(await window.flushToMarfa())
         #expect(window.marfaHoldsText())
         fixture.fake.verdict = { _ in .accepted }

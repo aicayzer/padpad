@@ -93,7 +93,7 @@ final class PadMarfaLink {
     /// version it typed on, or starts a new item if the item is gone.
     var rejoining = false
     /// Where the item is created, with its type, tags and properties. Changing the settings affects new notes only.
-    let target: PadMarfaTarget
+    private(set) var target: PadMarfaTarget
     /// The item's title: the name pattern's, given when the link was made, or the item's own, whole, for a note opened
     /// from History or All Notes. Renaming the pad overrides it with `pendingName`.
     var title: String
@@ -102,6 +102,13 @@ final class PadMarfaLink {
     init(target: PadMarfaTarget, title: String) {
         self.target = target
         self.title = title
+        tier = target.tier
+    }
+
+    /// Marfa made no item, so the next send creates one at `target` instead.
+    func retarget(_ target: PadMarfaTarget) {
+        guard itemID == nil else { return }
+        self.target = target
         tier = target.tier
     }
 
@@ -647,6 +654,9 @@ extension PadDocument {
         if let link = marfaLink, link.refused {
             link.refused = false
             refusedLink = link
+            // Marfa made no item, so the save creates one from the settings as they are now, which the person may have
+            // changed to mend the refusal. The link keeps its title and the writes Marfa didn't take.
+            if link.itemID == nil { link.retarget(target ?? marfa.settings.savedTarget) }
         }
         guard let sending = queueMarfaSend(to: target), await sending.value else {
             if let refusedLink, refusedLink === marfaLink { refusedLink.refused = true }

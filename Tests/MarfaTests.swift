@@ -679,6 +679,40 @@ import Testing
         #expect(hint.contains("mood: not declared by core.note"))
         #expect(pad.text == "keep me")
     }
+
+    /// Marfa refused a new note for a property its type doesn't declare. Once the person removes the property in
+    /// Settings, Save creates the note from the settings as they are now, with the title the pad had.
+    @Test func saveAfterRemovingARefusedPropertySendsTheNoteWithoutIt() async throws {
+        let fixture = try await MarfaFixture(setup: .library)
+        defer { fixture.cleanUp() }
+        try fixture.settings.setProperties(json: #"{"mood": "calm"}"#)
+        fixture.fake.verdict = { write in
+            let hasMood = write.body["properties"]?.object?["mood"] != nil
+            return write.kind == .createItem && hasMood
+                ? .refused(Refusal(reason: "invalid", code: "unknown_field", message: "undeclared",
+                                   fields: [FieldRefusal(field: "mood", message: "not declared")]))
+                : .accepted
+        }
+        let pad = fixture.pad
+        pad.text = "keep me"
+        await pad.saveToMarfa()
+        try await fixture.drain()
+        try await waitUntil("the refusal to show") { pad.error != nil }
+        let title = try #require(fixture.fake.writes.first { $0.kind == .createItem }?.body["properties"]?.object?["title"]?.string)
+        fixture.settings.setProperties([:])
+        await pad.saveToMarfa()
+        try await fixture.drain()
+        await fixture.library.recoveriesFinished()
+        let creates = fixture.fake.writes.filter { $0.kind == .createItem }
+        let accepted = try #require(creates.first { $0.verdict == .accepted },
+                                    "no create accepted; moods sent: \(creates.map { $0.body["properties"]?.object?["mood"]?.string ?? "-" })")
+        #expect(accepted.body["properties"]?.object?["mood"] == nil)
+        #expect(accepted.body["properties"]?.object?["title"]?.string == title)
+        #expect(accepted.body["properties"]?.object?["body"]?.string == "keep me")
+        #expect(pad.notice == "Saved to Marfa")
+        #expect(pad.error == nil)
+        #expect(pad.marfaHoldsText())
+    }
 }
 
 @MainActor

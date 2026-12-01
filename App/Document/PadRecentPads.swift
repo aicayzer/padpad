@@ -186,7 +186,7 @@ extension PadWorkspace {
         }
         let line = (note.body ?? "").split(whereSeparator: \.isNewline).lazy
             .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
-        return line.map { String($0.prefix(80)) } ?? "Untitled"
+        return line.map { PadDocument.shownTitle(String($0)) } ?? "Untitled"
     }
 
     /// Opens a recent pad the way opening a file does: in its own window, leaving the quick pad's text alone.

@@ -1148,6 +1148,30 @@ import Testing
         #expect(try await fixture.fake.copy.items.get(id)?.body == "changed since\nand here")
     }
 
+    /// A note with no title is named by its first line in History and All Notes, shortened as a title is: whole up to
+    /// 120 characters, otherwise cut with an ellipsis, so a cut line never reads as the whole name.
+    @Test func anUntitledNoteIsNamedByItsFirstLineShortenedAsATitleIs() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let line = String(repeating: "A long first line ", count: 8).trimmingCharacters(in: .whitespaces)
+        try #require(line.count > 120)
+        let short = "Short first line, longer than eighty characters but not as long as one hundred and twenty."
+        try #require(short.count > 80 && short.count <= 120)
+        var names: [String] = []
+        for body in [line + "\nmore", "\n  " + short + "\nmore"] {
+            let made = try await fixture.fake.copy.items.create(Draft(type: "core.note", properties: ["body": .string(body)],
+                                                                        tier: .library))
+            try await fixture.drain()
+            let id = try #require(made.itemId)
+            let listed = try #require(try await fixture.library.note(id))
+            #expect(listed.title == nil)
+            names.append(PadWorkspace.noteName(listed))
+        }
+        #expect(names[0].count == 120)
+        #expect(names[0].hasSuffix("…"))
+        #expect(names[1] == short)
+    }
+
     /// PadPad never cuts or rewrites a title it didn't make. Only what is shown is shortened.
     @Test func aLongTitleFromMarfaStaysWholeAndEditingTheBodyLeavesIt() async throws {
         let fixture = try await MarfaFixture(setup: .feed)

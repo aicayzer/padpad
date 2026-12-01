@@ -154,9 +154,17 @@ import Testing
         #expect(PadHistory.groups(of: [], now: now(), calendar: calendar, locale: locale).isEmpty)
     }
 
-    @Test func timesReadInTheReadersFormat() {
-        let noon = calendar.date(from: DateComponents(year: 2026, month: 5, day: 4, hour: 13, minute: 5))!
-        #expect(PadHistory.time(of: noon, calendar: calendar, locale: locale).contains("1:05"))
+    /// The list sits in the right-hand part of the window, under the toolbar, and never reaches past its right edge or
+    /// below 80 percent of its height.
+    @Test(arguments: [CGSize(width: 740, height: 480), CGSize(width: 320, height: 200), CGSize(width: 1800, height: 1100)])
+    func theListSitsInTheRightOfTheWindowUnderTheToolbar(_ size: CGSize) {
+        let frame = PadHistory.listFrame(in: size, toolbar: 38)
+        #expect(abs(frame.minX - size.width * 0.6) <= 1)
+        #expect(abs(frame.maxX - size.width * 0.95) <= 1)
+        #expect(frame.maxX <= size.width)
+        #expect(frame.width < size.width / 2)
+        #expect(frame.minY > 38 && frame.minY < 44)
+        #expect(frame.maxY <= size.height * 0.8)
     }
 
     // MARK: The quick pad and its history

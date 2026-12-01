@@ -98,6 +98,7 @@ final class PadWorkspace {
             }
         }
         marfa.onFailure = { [weak self] in self?.recover($0) }
+        marfa.onTrashFailure = { [weak self] failure in self?.presentForTrash(.trashFailure(failure), in: nil) { _ in } }
         marfa.onlyCopies = { [weak self] settling in
             guard let self else { return [] }
             let drafts = documents.filter { $0.recoveredDraft != nil }
@@ -256,8 +257,75 @@ final class PadWorkspace {
     private var canOpenNotes: Bool { marfa.settings.isOn && !isTransitioning && !isTerminating }
 
     private func showNoteNotReady(_ alert: PadAlert) {
+        present(alert, in: nil) { _ in }
+    }
+
+    private func present(_ alert: PadAlert, in window: NSWindow?, then completion: @escaping @MainActor (Bool) -> Void) {
         let present = presentAlert ?? (presentsWindows ? PadAlert.presentSystem : nil)
-        present?(alert, nil) { _ in }
+        present?(alert, window, completion)
+    }
+
+    /// Shows an alert about the Trash on `window` while it is on screen, else as a sheet on the quick pad, which it
+    /// shows: History hides the quick pad when its shortcut menu takes focus, and an app-modal alert can open out of
+    /// sight.
+    private func presentForTrash(_ alert: PadAlert, in window: NSWindow?,
+                                 then completion: @escaping @MainActor (Bool) -> Void) {
+        guard presentsWindows, window?.isVisible != true else {
+            present(alert, in: window, then: completion)
+            return
+        }
+        quickPad.showCurrent()
+        present(alert, in: quickPad.panel?.isVisible == true ? quickPad.panel : nil, then: completion)
+    }
+
+    /// The open pad showing `note`: the quick pad or a window kept in it. A pad that left the note for a copy a conflict
+    /// made shows another item.
+    func pad(showing note: String) -> PadDocument? {
+        allDocuments.first { $0.marfaLink?.itemID == note || $0.marfaNoteID == note }
+    }
+
+    /// Asks before moving a note from All Notes or History to the Trash, naming it, and says what happens to text an
+    /// open pad shows that Marfa doesn't hold yet. Only while Save to is Marfa.
+    func confirmMoveToTrash(_ note: String, name: String, in window: NSWindow?) {
+        guard canOpenNotes else { return }
+        Task {
+            let pad = pad(showing: note)
+            if let pad, !pad.isBusy { _ = await pad.captureLatestEditor() }
+            let keeps = pad.flatMap { $0.leavesForTrashCleanly ? nil : $0.role }
+            presentForTrash(.moveToTrash(name: name, keepsUnsaved: keeps), in: window) { [weak self] confirmed in
+                guard confirmed else { return }
+                Task { await self?.moveToTrash(note, name: name, in: window) }
+            }
+        }
+    }
+
+    /// Moves a note to the Trash through the queue. An open pad that shows only what Marfa holds closes, or the quick
+    /// pad starts a new draft, since Restore brings the note back whole. A pad showing text Marfa doesn't hold keeps it,
+    /// unsaved, and says the note is in the Trash; Save keeps it as a new note. Returns whether the move was queued.
+    @discardableResult
+    func moveToTrash(_ note: String, name: String, in window: NSWindow? = nil) async -> Bool {
+        guard canOpenNotes else { return false }
+        var undo: (@MainActor () -> Void)?
+        if let pad = pad(showing: note) {
+            if !pad.isBusy { _ = await pad.captureLatestEditor() }
+            if pad.leavesForTrashCleanly, pad.isQuickPad {
+                pad.resetDocument()
+            } else if pad.leavesForTrashCleanly {
+                await pad.closeFileWindow()
+            }
+            // A window still open, such as one that was busy, keeps its text.
+            if self.pad(showing: note) === pad { undo = await pad.keepTextThroughTrash() }
+        }
+        do {
+            try await marfa.moveToTrash(note, name: name)
+            allNotesWindow?.refresh()
+            return true
+        } catch {
+            undo?()
+            let reason = (error as? PadTrashProblem == .signedOut ? PadMarfaProblem.signedOut : .unavailable).message.sentences
+            presentForTrash(PadAlert(title: "“\(name)” wasn’t moved to the Trash", message: reason), in: window) { _ in }
+            return false
+        }
     }
 
     /// Shows All Notes, the list of every note in Marfa. Only while Save to is Marfa.
@@ -270,6 +338,8 @@ final class PadWorkspace {
         }
         let window = PadAllNotesWindow(library: marfa, open: { [weak self] note in
             Task { await self?.openNote(note.id) }
+        }, trash: { [weak self] note, window in
+            self?.confirmMoveToTrash(note.id, name: Self.noteName(note), in: window)
         }, onClose: { [weak self] in self?.allNotesWindow = nil })
         allNotesWindow = window
         window.makeKeyAndOrderFront(nil)

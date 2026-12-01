@@ -13,6 +13,7 @@ struct SettingsView: View {
     @FocusState private var editingDimension: String?
     @State private var signingIn = false
     @State private var editingProperties = false
+    @State private var viewingTrash = false
     @State private var tagsText = ""
     @FocusState private var editingTags: Bool
 
@@ -327,6 +328,9 @@ struct SettingsView: View {
                             .tint(.primary)
                             .accessibilityIdentifier("editMarfaProperties")
                     }
+                    Button("View Trash…") { viewingTrash = true }
+                        .tint(.primary)
+                        .accessibilityIdentifier("viewTrash")
                 }
             }
         }
@@ -336,6 +340,7 @@ struct SettingsView: View {
             if !editingTags { tagsText = tags.joined(separator: ", ") }
         }
         .sheet(isPresented: $signingIn) { PadMarfaSignInSheet(library: workspace.marfa) }
+        .sheet(isPresented: $viewingTrash) { PadTrashSheet(library: workspace.marfa) }
         .sheet(isPresented: $editingProperties) {
             PadMarfaPropertiesSheet(properties: marfa.properties) { marfa.setProperties($0) }
         }

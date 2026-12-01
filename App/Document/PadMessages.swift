@@ -19,6 +19,8 @@ struct PadAlert: Equatable {
         case convert
         /// Confirms signing out of Marfa, losing the changes it hasn't taken.
         case signOut
+        /// Confirms moving a note to the Trash.
+        case moveToTrash
 
         var title: String {
             switch self {
@@ -27,6 +29,7 @@ struct PadAlert: Equatable {
             case .chooseFile: "Choose File…"
             case .convert: "Convert"
             case .signOut: "Sign Out"
+            case .moveToTrash: "Move to Trash"
             }
         }
     }
@@ -77,6 +80,28 @@ struct PadAlert: Equatable {
                         action: .signOut)
     }
 
+    /// Asks before moving a note to the Trash, and says what happens to text an open pad shows that Marfa doesn't hold
+    /// yet: the note window or the quick pad keeps it, unsaved.
+    static func moveToTrash(name: String, keepsUnsaved pad: PadDocument.Role?) -> PadAlert {
+        var message = "You can restore it from the Trash."
+        switch pad {
+        case .quickPad?: message += " The quick pad keeps your unsaved changes. To keep them as a new note, save them."
+        case .file?: message += " Its window stays open with your unsaved changes. To keep them as a new note, save them."
+        case nil: break
+        }
+        return PadAlert(title: "Move “\(name)” to Trash?", message: message, action: .moveToTrash)
+    }
+
+    /// Tells once that Marfa didn't take a move to or from the Trash, which changed nothing.
+    static func trashFailure(_ failure: PadTrashFailure) -> PadAlert {
+        let note = failure.name.map { "“\($0)”" }
+        let title = failure.restoring
+            ? note.map { "\($0) wasn’t restored" } ?? "A note wasn’t restored"
+            : note.map { "\($0) wasn’t moved to the Trash" } ?? "A note wasn’t moved to the Trash"
+        let place = failure.restoring ? "It’s still in the Trash." : "It’s still in All Notes."
+        return PadAlert(title: title, message: "\(failure.failure.reason) \(place)")
+    }
+
     /// Shows an alert, then reports whether the person chose its action.
     typealias Presenter = @MainActor (PadAlert, NSWindow?, @escaping @MainActor (Bool) -> Void) -> Void
 
@@ -86,6 +111,7 @@ struct PadAlert: Equatable {
         panel.messageText = alert.title
         panel.informativeText = alert.message
         for button in alert.buttons { panel.addButton(withTitle: button) }
+        if alert.action == .moveToTrash { panel.buttons.first?.hasDestructiveAction = true }
         let hasAction = alert.action != nil
         let actionResponse: NSApplication.ModalResponse = alert.informs ? .alertSecondButtonReturn : .alertFirstButtonReturn
         NSApp.activate()

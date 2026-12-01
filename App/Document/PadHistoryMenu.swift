@@ -50,6 +50,14 @@ struct PadHistoryList: View {
                                 close()
                                 if !item.isCurrent { item.open() }
                             }
+                            .contextMenu {
+                                if let trash = item.trash {
+                                    Button("Move to Trash") {
+                                        close()
+                                        trash()
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -77,6 +77,15 @@ TEST_RUNNER_MARFA_API_URL=https://marfa.example.test TEST_RUNNER_MARFA_API_KEY=.
   -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO -only-testing:PadTests/MarfaServerTests test
 ```
 
+### Running against a test server
+
+The app uses `MARFA_API_URL` and `MARFA_API_KEY` from its environment in place of a sign-in, and then never reads or writes the keychain. Launch a Debug build with both set, then choose Marfa in Files settings and enter the same address; Continue uses the key. Point it only at a throwaway test server.
+
+```sh
+MARFA_API_URL=https://marfa.example.test MARFA_API_KEY=... \
+  "<derived data>/Build/Products/Debug/PadPad Dev.app/Contents/MacOS/PadPad Dev"
+```
+
 ### Window and UI tests
 
 Window tests and UI tests take over the keyboard, mouse and windows of the session they run in, so run them only in an isolated GUI session on a machine you are not using. Each refuses to run unless the session declares itself isolated:

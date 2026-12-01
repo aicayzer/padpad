@@ -620,9 +620,12 @@ final class PadMarfaLibrary {
         await signIns.answers(at: address)
     }
 
-    /// Whether a sign-in is kept for `address` that can write the notes' type.
+    /// Whether a sign-in is kept for `address` that can write the notes' type. A key's reach can't be read, so the
+    /// environment's key counts for its server, and the server refuses what it doesn't allow.
     private func holdsUsableSignIn(at address: URL) -> Bool {
-        guard (try? signIns.server(at: address)) != nil, let scopes = try? signIns.scopes(at: address) else { return false }
+        guard (try? signIns.server(at: address)) != nil else { return false }
+        if signIns.usesKey { return true }
+        guard let scopes = try? signIns.scopes(at: address) else { return false }
         return !SystemPadSignIns.lacks(settings.type, in: scopes)
     }
 

@@ -1452,6 +1452,30 @@ import Testing
         #expect(fixture.pad.error == PadMarfaProblem.copySetAside(keptEverything: keptEverything).message)
     }
 
+    /// The set-aside message belongs to every pad that chooses Marfa, so a rename or a format change keeps showing it.
+    @Test func aRenameKeepsTheMarfaWideProblem() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged])
+        defer { fixture.cleanUp() }
+        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
+        let problem = PadMarfaProblem.copySetAside(keptEverything: true).message
+        #expect(fixture.pad.error == problem)
+        fixture.pad.text = "Trip"
+        #expect(fixture.pad.rename(to: "Trip notes"))
+        #expect(fixture.pad.error == problem)
+    }
+
+    @Test func aFormatChangeKeepsTheMarfaWideProblem() async throws {
+        let fixture = try await MarfaFixture(destination: .feed, openFailures: [Self.damaged])
+        defer { fixture.cleanUp() }
+        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
+        let problem = PadMarfaProblem.copySetAside(keptEverything: true).message
+        #expect(fixture.pad.error == problem)
+        fixture.pad.text = "Trip"
+        await fixture.pad.changeFormat(to: .txt)
+        #expect(fixture.pad.currentFormat == .txt)
+        #expect(fixture.pad.error == problem)
+    }
+
     @Test func theSetAsideMessageSaysWhetherEverythingWasKept() {
         #expect(PadMarfaProblem.copySetAside(keptEverything: true).message.hint == "Your unsent changes were kept.")
         #expect(PadMarfaProblem.copySetAside(keptEverything: false).message.hint

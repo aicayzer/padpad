@@ -194,11 +194,16 @@ extension PadDocument {
         }
     }
 
-    /// What the pad says while it has stopped sending to Marfa, so a change that clears other messages keeps it.
+    /// What keeps Marfa from taking a pad that chooses it, such as a left-out scope or a set-aside copy. It shows while the
+    /// server answers.
+    var marfaWideMessage: PadMessage? { choosesMarfa ? marfa?.problem?.message : nil }
+
+    /// What the pad says after a change that clears other messages: its own stop in sending to Marfa, else what keeps
+    /// Marfa from taking any pad.
     var marfaStandingMessage: PadMessage? {
-        guard keepsInMarfa, let link = marfaLink else { return nil }
+        guard keepsInMarfa, let link = marfaLink else { return marfaWideMessage }
         if link.deletedElsewhere { return Self.deletedElsewhere }
-        return link.refused ? link.refusal : nil
+        return link.refused ? link.refusal : marfaWideMessage
     }
 
     /// Whether the quick pad, kept in Marfa, may clear after its time away without letting go of text: its text is
@@ -376,7 +381,7 @@ extension PadDocument {
         pendingName = nil
         notice = nil
         dropMarfaLink()
-        error = choosesMarfa ? marfa?.problem?.message : nil
+        error = marfaWideMessage
     }
 
     /// Pads stopped being kept in Marfa, by a sign-out or the destination turning Off: a pad that was kept there stays

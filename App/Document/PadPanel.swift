@@ -382,14 +382,14 @@ struct PadView: View {
                             .help("Formatting")
                             .disabled(!editor.isReady)
                         }
+                        if files.isQuickPad, files.workspace != nil {
+                            PadHistoryButton(isShown: $showingHistory)
+                        }
                         actionIcon("square.and.arrow.up", label: "Share", verticalOffset: -1) {
                             files.share(from: shareAnchor.view)
                         }
                         .background(PadShareAnchorView(anchor: shareAnchor).allowsHitTesting(false))
                         .disabled(!files.canShare)
-                        if files.isQuickPad, files.workspace != nil {
-                            PadHistoryButton(isShown: $showingHistory)
-                        }
                     }
                     .fixedSize()
                     Button { files.save() } label: {

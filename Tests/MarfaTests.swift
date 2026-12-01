@@ -628,6 +628,25 @@ import Testing
         #expect(pad.marfaTitle == title)
     }
 
+    /// A value the copy refuses, such as a property of the wrong kind for the type, is the pad's change not being
+    /// accepted, never Marfa being out of reach. The pad keeps its text.
+    @Test func aWriteTheCopyRefusesSaysMarfaDidNotAcceptIt() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        fixture.reads.writeBefore = { _ in
+            throw MarfaError.validation(code: "validation_failed", message: "language must be a string", details: nil,
+                                        server: nil)
+        }
+        pad.text = "refused text"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        #expect(pad.error?.text == "Marfa didn’t accept this pad’s last change.")
+        #expect(pad.error?.hint == "Your text is still here.")
+        #expect(pad.text == "refused text")
+        #expect(PadMarfaProblem(MarfaError.validation(code: "", message: "", details: nil, server: nil)) == .refused)
+    }
+
     @Test func aNewNoteHasNoTagsByDefault() async throws {
         let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }

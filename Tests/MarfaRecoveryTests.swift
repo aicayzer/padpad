@@ -755,6 +755,35 @@ import Testing
         #expect(!pad.marfaHoldsText())
     }
 
+    /// A refusal the library heard settles the write, so a read of the queue taken before the refusal, which still shows
+    /// the write unanswered, doesn't bring its text back.
+    @Test func aRefusalStandsAgainstAnOlderQueueRead() async throws {
+        let fixture = try await MarfaFixture(destination: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        fixture.fake.verdict = { _ in nil }
+        for text in ["one", "one, two"] {
+            pad.text = text
+            fixture.pause.fire()
+            await fixture.idle()
+        }
+        let create = try #require(fixture.creates.last)
+        let id = try #require(create.itemId)
+        let link = try #require(pad.marfaLink)
+        let fields = try #require(link.fields)
+        let library = fixture.library
+        #expect(library.latest(on: id, among: link.writes, fields: fields)?.body == "one, two")
+        fixture.reads.queueAfter = {
+            fixture.reads.queueAfter = nil
+            fixture.fake.verdict = { _ in Self.refused }
+            try await fixture.drain()
+            try await waitUntil("the pad to hear the refusal") { fixture.answers.contains(create.id) }
+        }
+        let working = try #require(await library.workingCopy())
+        _ = try await library.queuedWrites(in: working)
+        #expect(library.safeFields(on: id, among: link.writes, fields: fields).body == nil)
+    }
+
     @Test func savingAgainAfterARefusedCreateLeavesTheOldItemBehind() async throws {
         let fixture = try await MarfaFixture(destination: .feed)
         defer { fixture.cleanUp() }

@@ -1,6 +1,7 @@
 import Foundation
 import Marfa
 import Observation
+import OSLog
 
 /// Something about PadPad's Marfa that the person needs to know, worded by PadPad, never by the server or the system.
 enum PadMarfaProblem: Equatable {
@@ -301,6 +302,7 @@ struct PadTrashFailure: Equatable {
 @MainActor
 @Observable
 final class PadMarfaLibrary {
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PadPad", category: "marfa")
     /// Opens the working copy. Tests hand back `WorkingCopy.fake`.
     typealias Opener = @Sendable (_ store: URL, _ server: Server) async throws -> WorkingCopy
     /// Fills the copy with `types`, in both tiers.
@@ -1166,18 +1168,19 @@ final class PadMarfaLibrary {
         let type = settings.type
         var items: [Item] = []
         do {
-            items = try await copy.items.list(ListFilters(types: [type], states: [.trashed])).rows
             var cursor: String?
             repeat {
                 let page = try await binReader(copy, type, cursor)
                 items += page.items
                 cursor = page.nextCursor
             } while cursor != nil
-        } catch let error as MarfaError where error.isKeyRefusal {
-            throw PadTrashProblem.signedOut
         } catch {
+            Self.logger.error("trash: \(String(describing: error), privacy: .public)")
+            if (error as? MarfaError)?.isKeyRefusal == true || problem == .signedOut { throw PadTrashProblem.signedOut }
             throw PadTrashProblem.offline
         }
+        // A copy still filling can't list, and the server's bin already holds every move it answered.
+        items += (try? await copy.items.list(ListFilters(types: [type], states: [.trashed])).rows) ?? []
         let restoring = (try? await queueReader(copy))?.filter { write in
             guard write.kind == .restoreItem else { return false }
             switch write.verdict {

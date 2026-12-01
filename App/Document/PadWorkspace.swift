@@ -98,7 +98,7 @@ final class PadWorkspace {
             }
         }
         marfa.onFailure = { [weak self] in self?.recover($0) }
-        marfa.onTrashFailure = { [weak self] failure in self?.present(.trashFailure(failure), in: nil) { _ in } }
+        marfa.onTrashFailure = { [weak self] failure in self?.presentForTrash(.trashFailure(failure), in: nil) { _ in } }
         marfa.onlyCopies = { [weak self] settling in
             guard let self else { return [] }
             let drafts = documents.filter { $0.recoveredDraft != nil }
@@ -265,6 +265,19 @@ final class PadWorkspace {
         present?(alert, window, completion)
     }
 
+    /// Shows an alert about the Trash on `window` while it is on screen, else as a sheet on the quick pad, which it
+    /// shows: History hides the quick pad when its shortcut menu takes focus, and an app-modal alert can open out of
+    /// sight.
+    private func presentForTrash(_ alert: PadAlert, in window: NSWindow?,
+                                 then completion: @escaping @MainActor (Bool) -> Void) {
+        guard presentsWindows, window?.isVisible != true else {
+            present(alert, in: window, then: completion)
+            return
+        }
+        quickPad.showCurrent()
+        present(alert, in: quickPad.panel?.isVisible == true ? quickPad.panel : nil, then: completion)
+    }
+
     /// The open pad showing `note`: the quick pad or a window kept in it. A pad that left the note for a copy a conflict
     /// made shows another item.
     func pad(showing note: String) -> PadDocument? {
@@ -279,7 +292,7 @@ final class PadWorkspace {
             let pad = pad(showing: note)
             if let pad, !pad.isBusy { _ = await pad.captureLatestEditor() }
             let keeps = pad.flatMap { $0.leavesForTrashCleanly ? nil : $0.role }
-            present(.moveToTrash(name: name, keepsUnsaved: keeps), in: window) { [weak self] confirmed in
+            presentForTrash(.moveToTrash(name: name, keepsUnsaved: keeps), in: window) { [weak self] confirmed in
                 guard confirmed else { return }
                 Task { await self?.moveToTrash(note, name: name, in: window) }
             }
@@ -310,7 +323,7 @@ final class PadWorkspace {
         } catch {
             undo?()
             let reason = (error as? PadTrashProblem == .signedOut ? PadMarfaProblem.signedOut : .unavailable).message.sentences
-            present(PadAlert(title: "“\(name)” wasn’t moved to the Trash", message: reason), in: window) { _ in }
+            presentForTrash(PadAlert(title: "“\(name)” wasn’t moved to the Trash", message: reason), in: window) { _ in }
             return false
         }
     }

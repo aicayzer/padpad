@@ -235,7 +235,8 @@ extension PadDocument {
         guard isQuickPad else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.onboarding.isPresented, !self.isBusy, !self.settingsPresented, self.markdownEditor?.showingLink != true,
-                  self.panel?.isVisible == true, self.panel?.isKeyWindow == false else { return }
+                  self.panel?.isVisible == true, self.panel?.isKeyWindow == false,
+                  self.panel?.attachedSheet == nil else { return }
             self.close()
         }
     }

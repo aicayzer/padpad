@@ -433,6 +433,24 @@ import Testing
         #expect(try await fixture.item()?.body == "first")
     }
 
+    @Test func signingOutAfterAConflictDropsTheClaimThatTheTextIsInACopy() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        _ = try await fixture.createSent("mine")
+        fixture.fake.verdict = { $0.kind == .updateItem ? .conflicted(siblingId: "kept-copy", fields: ["body"]) : .accepted }
+        pad.text = "mine, conflicting"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        try await fixture.drain()
+        try await waitUntil("the pad to follow the kept copy") { pad.marfaLink?.itemID == "kept-copy" }
+        #expect(pad.error == PadDocument.keptBoth)
+        pad.text = "mine, conflicting, and typed after"
+        #expect(await fixture.library.signOut { _ in true } == .signedOut)
+        #expect(pad.text == "mine, conflicting, and typed after")
+        #expect(pad.error != PadDocument.keptBoth, "a signed-out pad's later text is in no copy")
+    }
+
     @Test func aConflictMovesThePadToTheCopyMarfaKept() async throws {
         let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }

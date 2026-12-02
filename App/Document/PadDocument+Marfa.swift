@@ -482,6 +482,8 @@ extension PadDocument {
             if let link = marfaLink {
                 // The copy went with any move to the Trash Marfa hadn't taken, so the pad no longer says it moved.
                 if link.trashedHere, error == Self.movedToTrash { error = nil }
+                // What the pad typed after the conflict is in no copy, so it no longer says its text is in one.
+                if error == Self.keptBoth { error = nil }
                 savedText = ""
                 marfaLink = nil
             }
@@ -508,6 +510,7 @@ extension PadDocument {
     private func leaveMarfa() {
         marfaPause.cancel()
         guard let link = marfaLink else { return }
+        if error == Self.keptBoth { error = nil }
         savedText = ""
         if link.itemID != nil, !link.deletedElsewhere {
             link.rejoining = true

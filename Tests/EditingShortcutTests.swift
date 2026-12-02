@@ -8,11 +8,11 @@ import Testing
     @Test func customAndRemovedShortcutsPersistOnlyInTheirSuite() throws {
         let firstName = "pad-shortcuts-\(UUID().uuidString)"
         let secondName = "pad-shortcuts-\(UUID().uuidString)"
-        let first = try #require(UserDefaults(suiteName: firstName))
-        let second = try #require(UserDefaults(suiteName: secondName))
+        let first = try #require(UserDefaults.tracked(suiteName: firstName))
+        let second = try #require(UserDefaults.tracked(suiteName: secondName))
         defer {
-            first.removePersistentDomain(forName: firstName)
-            second.removePersistentDomain(forName: secondName)
+            first.discardDomain(firstName)
+            second.discardDomain(secondName)
         }
         let shortcuts = EditingShortcuts(defaults: first, globalShortcut: { nil })
         let replacement = KeyboardShortcuts.Shortcut(.j, modifiers: [.command, .shift])
@@ -30,8 +30,8 @@ import Testing
 
     @Test func clearedShortcutRestoresItsDefaultUnlessSomethingElseNowUsesIt() throws {
         let name = "pad-restore-one-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: name))
+        defer { defaults.discardDomain(name) }
         let shortcuts = EditingShortcuts(defaults: defaults, globalShortcut: { nil })
         let standard = EditingAction.newFile.defaultShortcut
         func stored() -> KeyboardShortcuts.Shortcut? {
@@ -54,8 +54,8 @@ import Testing
 
     @Test func conflictsAndNativeEditingCannotReplaceAssignments() throws {
         let name = "pad-shortcuts-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: name))
+        defer { defaults.discardDomain(name) }
         let global = KeyboardShortcuts.Shortcut(.p, modifiers: [.command, .shift])
         let shortcuts = EditingShortcuts(defaults: defaults, globalShortcut: { global })
         #expect(!shortcuts.set(global, for: .newFile))
@@ -76,8 +76,8 @@ import Testing
 
     @Test func globalRecorderAllowsOptionArrowShortcuts() throws {
         let name = "pad-option-arrows-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: name))
+        defer { defaults.discardDomain(name) }
         let shortcuts = EditingShortcuts(defaults: defaults, globalShortcut: { nil })
         for key in [KeyboardShortcuts.Key.upArrow, .downArrow] {
             #expect(shortcuts.validateGlobal(.init(key, modifiers: .option)) == .allow)
@@ -86,8 +86,8 @@ import Testing
 
     @Test func restoreIsAtomicWhenGlobalNowUsesADefault() throws {
         let name = "pad-shortcuts-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: name))
+        defer { defaults.discardDomain(name) }
         var global: KeyboardShortcuts.Shortcut?
         let shortcuts = EditingShortcuts(defaults: defaults, globalShortcut: { global })
         let replacement = KeyboardShortcuts.Shortcut(.j, modifiers: .command)
@@ -100,8 +100,8 @@ import Testing
 
     @Test func newActionsGainDefaultsWithoutReplacingExistingBindings() throws {
         let name = "pad-copy-conflict-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: name))
+        defer { defaults.discardDomain(name) }
         let copy = EditingAction.copyAllContents.defaultShortcut
         let original: [EditingAction: KeyboardShortcuts.Shortcut] = [.save: copy]
         defaults.set(try JSONEncoder().encode(original), forKey: "pad.editingShortcuts")
@@ -124,8 +124,8 @@ import Testing
 
     @Test func newlyAddedDefaultsRespectTheGlobalShortcut() throws {
         let name = "pad-new-global-conflict-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: name))
+        defer { defaults.discardDomain(name) }
         let global = EditingAction.restoreDefaultSize.defaultShortcut
         let original: [EditingAction: KeyboardShortcuts.Shortcut] = [.save: EditingAction.save.defaultShortcut]
         defaults.set(try JSONEncoder().encode(original), forKey: "pad.editingShortcuts")
@@ -138,8 +138,8 @@ import Testing
 
     @Test func newShortcutsAreCustomizableAndGlobalValidationTracksAssignments() throws {
         let name = "pad-new-shortcuts-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: name))
+        defer { defaults.discardDomain(name) }
         let shortcuts = EditingShortcuts(defaults: defaults, globalShortcut: { nil })
         let copy = EditingAction.copyAllContents.defaultShortcut
         let restore = EditingAction.restoreDefaultSize.defaultShortcut
@@ -159,8 +159,8 @@ import Testing
 
     @Test func eventRoutingUsesCustomBindingAndIgnoresOldBinding() throws {
         let name = "pad-shortcuts-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: name))
+        defer { defaults.discardDomain(name) }
         let shortcuts = EditingShortcuts(defaults: defaults, globalShortcut: { nil })
         #expect(shortcuts.set(.init(.j, modifiers: [.command, .shift]), for: .newFile))
         func event(_ key: KeyboardShortcuts.Key, _ character: String, _ modifiers: NSEvent.ModifierFlags) throws -> NSEvent {
@@ -179,8 +179,8 @@ import Testing
 
     @Test func editorFormattingKeysAreReserved() throws {
         let name = "pad-editor-keys-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: name))
+        defer { defaults.discardDomain(name) }
         let shortcuts = EditingShortcuts(defaults: defaults, globalShortcut: { nil })
         for shortcut in [KeyboardShortcuts.Shortcut(.l, modifiers: [.command, .shift]), .init(.eight, modifiers: [.command, .shift]),
                          .init(.nine, modifiers: [.command, .shift]), .init(.e, modifiers: [.command, .shift])] {

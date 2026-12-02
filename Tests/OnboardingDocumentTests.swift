@@ -175,7 +175,7 @@ private struct OnboardingDocumentFixture {
 
     init(defaultFormat: PadFormat = .md) throws {
         suite = "pad-onboarding-document-tests-\(UUID().uuidString)"
-        defaults = try #require(UserDefaults(suiteName: suite))
+        defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(defaultFormat.rawValue, forKey: "pad.format")
         defaults.setLifecyclePreferences(saveAutomatically: true)
         root = FileManager.default.temporaryDirectory.appending(path: suite)
@@ -191,6 +191,6 @@ private struct OnboardingDocumentFixture {
 
     func cleanUp() {
         try? FileManager.default.removeItem(at: root)
-        defaults.removePersistentDomain(forName: suite)
+        defaults.discardDomain(suite)
     }
 }

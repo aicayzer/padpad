@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Synchronization
 import Testing
 @testable import Pad
 
@@ -53,5 +54,46 @@ extension PadMarkdownEditorController {
     /// test uses it to prove nothing is still on its way before it asserts that nothing happened.
     func finishPendingPageMessages() async throws {
         _ = try await webView.evaluateJavaScript("true")
+    }
+}
+
+/// The preferences suites this test process made. A suite's preferences file is written by the system's preferences
+/// daemon, which can write it again after the suite was removed, so the files are removed once more as the process
+/// ends.
+enum PadTestSuites {
+    private static let names = Mutex<Set<String>>([])
+    private static let sweepAtExit: Void = {
+        atexit {
+            let suites = PadTestSuites.names.withLock { $0 }
+            for suite in suites {
+                UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+                CFPreferencesSynchronize(suite as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+            }
+            usleep(300_000)
+            for suite in suites { try? FileManager.default.removeItem(at: PadTestSuites.file(of: suite)) }
+        }
+    }()
+
+    static func track(_ suite: String) {
+        _ = sweepAtExit
+        names.withLock { _ = $0.insert(suite) }
+    }
+
+    static func file(of suite: String) -> URL {
+        FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Preferences/\(suite).plist")
+    }
+}
+
+extension UserDefaults {
+    /// A defaults suite for a test, whose preferences file is removed when the test process ends.
+    static func tracked(suiteName suite: String) -> UserDefaults? {
+        PadTestSuites.track(suite)
+        return UserDefaults(suiteName: suite)
+    }
+
+    /// Removes a test suite's values and its preferences file.
+    func discardDomain(_ suite: String) {
+        removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: PadTestSuites.file(of: suite))
     }
 }

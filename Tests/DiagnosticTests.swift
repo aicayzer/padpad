@@ -8,13 +8,13 @@ import Testing
     private func fixture() -> (UserDefaults, URL, String) {
         let suite = "pad-diagnostics-tests-\(UUID().uuidString)"
         let url = FileManager.default.temporaryDirectory.appending(path: suite).appending(path: "report.json")
-        return (UserDefaults(suiteName: suite)!, url, suite)
+        return (UserDefaults.tracked(suiteName: suite)!, url, suite)
     }
 
     @Test func optInPersistsAndDisablingDeletesActivityAndCache() async throws {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         let diagnostics = PadDiagnostics(defaults: defaults, cacheURL: cache)
@@ -45,7 +45,7 @@ import Testing
     @Test func nativeHistoryIsBoundedAndReportDoesNotAskForWriting() async throws {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         let diagnostics = PadDiagnostics(defaults: defaults, cacheURL: cache)
@@ -85,7 +85,7 @@ import Testing
         let (defaults, cache, suite) = fixture()
         let folder = FileManager.default.temporaryDirectory.appending(path: "\(suite)-export")
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
             try? FileManager.default.removeItem(at: folder)
         }
@@ -118,7 +118,7 @@ import Testing
     @Test func failedDiagnosticSaveReportsAnError() async throws {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         let diagnostics = PadDiagnostics(defaults: defaults, cacheURL: cache)
@@ -132,7 +132,7 @@ import Testing
 
     @Test func disabledDiagnosticSaveWritesNothingAndAsksNoEditor() async throws {
         let (defaults, cache, suite) = fixture()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { defaults.discardDomain(suite) }
         let diagnostics = PadDiagnostics(defaults: defaults, cacheURL: cache)
         let source = DiagnosticSource()
         diagnostics.register(source)
@@ -145,7 +145,7 @@ import Testing
     @Test func reportTimeoutKeepsNativeIncidentAndIgnoresLateJavaScriptCompletion() async throws {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         let diagnostics = PadDiagnostics(defaults: defaults, cacheURL: cache)
@@ -170,7 +170,7 @@ import Testing
     @Test func oversizedCacheIsIgnoredBeforeReading() async throws {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         defaults.set(true, forKey: PadDiagnostics.preferenceKey)
@@ -189,7 +189,7 @@ import Testing
     @Test func firstNativeIncidentKeepsItsHistoryAndFortyFollowupEvents() async throws {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         let diagnostics = PadDiagnostics(defaults: defaults, cacheURL: cache)
@@ -214,7 +214,7 @@ import Testing
 
     @Test func reportUsesTheBundledEditorVersion() async throws {
         let (defaults, cache, suite) = fixture()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { defaults.discardDomain(suite) }
         let url = try #require(Bundle.main.url(forResource: "editor-version", withExtension: "json", subdirectory: "Editor"))
         let metadata = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let diagnostics = PadDiagnostics(defaults: defaults, cacheURL: cache)
@@ -225,7 +225,7 @@ import Testing
 
     @Test(arguments: [false, true]) func cancellationDuringReportWritesNoFile(reenable: Bool) async throws {
         let (defaults, cache, suite) = fixture()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { defaults.discardDomain(suite) }
         let diagnostics = PadDiagnostics(defaults: defaults, cacheURL: cache)
         diagnostics.enabled = true
         let source = DiagnosticSource()
@@ -243,7 +243,7 @@ import Testing
     @Test func lateIncidentCaptureDoesNotAttachToANewerDocumentGeneration() async throws {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         let diagnostics = PadDiagnostics(defaults: defaults, cacheURL: cache)
@@ -264,7 +264,7 @@ import Testing
     @Test func resetPreferencesDisablesDiagnostics() {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         let settings = AppSettings(defaults: defaults, diagnosticCacheURL: cache)
@@ -279,7 +279,7 @@ import Testing
 
     @Test func reportStaysAvailableWhenDocumentSnapshotsFail() async throws {
         let (defaults, cache, suite) = fixture()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { defaults.discardDomain(suite) }
         let settings = AppSettings(defaults: defaults)
         let workspace = PadWorkspace(settings: settings, defaults: defaults, presentsWindows: false,
                                      defaultFolder: cache.deletingLastPathComponent())
@@ -297,7 +297,7 @@ import Testing
     @Test func reportTrimsHistoryInsteadOfFailingWhenSeveralWindowsFillIt() async throws {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         let diagnostics = PadDiagnostics(defaults: defaults, cacheURL: cache)
@@ -315,7 +315,7 @@ import Testing
     func reportsUseNumericOperatingSystemVersionsAndRevalidateCachedMetadata(cachedVersion: String) async throws {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         defaults.set(true, forKey: PadDiagnostics.preferenceKey)
@@ -334,7 +334,7 @@ import Testing
     @Test func cachedReportIsSanitizedAgainOnRelaunch() async throws {
         let (defaults, cache, suite) = fixture()
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
         }
         defaults.set(true, forKey: PadDiagnostics.preferenceKey)

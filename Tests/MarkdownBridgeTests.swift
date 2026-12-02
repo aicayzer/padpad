@@ -65,7 +65,7 @@ struct MarkdownBridgeTests {
 
     @Test func firstContentClickIntoReadyBackgroundDocumentKeepsEditingFocus() async throws {
         let suite = "pad-background-click-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set(false, forKey: "pad.saveAutomatically")
         let file = FileManager.default.temporaryDirectory.appending(path: "\(suite).md")
@@ -89,7 +89,7 @@ struct MarkdownBridgeTests {
             window.orderOut(nil); window.contentView = nil
             other.orderOut(nil); other.contentView = nil
             NSApp.setActivationPolicy(oldPolicy)
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: file)
             try? FileManager.default.removeItem(at: secondFile)
         }
@@ -136,7 +136,7 @@ struct MarkdownBridgeTests {
     @Test(arguments: [0, 30])
     func firstNativeEndCommandAfterContentClickPreservesSpaceAndTyping(keyHandlerWork: Int) async throws {
         let suite = "pad-click-command-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set(false, forKey: "pad.saveAutomatically")
         let file = FileManager.default.temporaryDirectory.appending(path: "\(suite).md")
@@ -155,7 +155,7 @@ struct MarkdownBridgeTests {
         defer {
             window.orderOut(nil); window.contentView = nil
             NSApp.setActivationPolicy(oldPolicy)
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: file)
         }
         try await waitUntil("the Markdown editor to mount") { document.markdownEditor != nil }
@@ -249,7 +249,7 @@ struct MarkdownBridgeTests {
     @Test(arguments: [false, true])
     func initialReadingLoadRejectsAutomaticEditorFocusButKeepsNativeFields(nativeField: Bool) async throws {
         let suite = "pad-reading-handoff-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set(false, forKey: "pad.saveAutomatically")
         let folder = FileManager.default.temporaryDirectory.appending(path: suite)
@@ -265,7 +265,7 @@ struct MarkdownBridgeTests {
         defer {
             window.orderOut(nil)
             window.contentView = nil
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: folder)
         }
         try await waitUntil("the Markdown editor to mount") { document.markdownEditor != nil }
@@ -321,7 +321,7 @@ struct MarkdownBridgeTests {
             if !previous.isEmpty { NSPasteboard.general.writeObjects(previous) }
         }
         let suite = "pad-plain-paste-owner-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set(false, forKey: "pad.saveAutomatically")
         let document = PadDocument(defaults: defaults, presentsWindow: false)
@@ -338,7 +338,7 @@ struct MarkdownBridgeTests {
         defer {
             window.orderOut(nil)
             window.contentView = nil
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
         window.makeKeyAndOrderFront(nil)
         try await ready(editor)
@@ -365,7 +365,7 @@ struct MarkdownBridgeTests {
 
     @Test func windowEventRoutingLeavesReadingAndNativeControlsAlone() async throws {
         let suite = "pad-reading-events-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set(false, forKey: "pad.saveAutomatically")
         let file = FileManager.default.temporaryDirectory.appending(path: "\(suite).md")
@@ -385,7 +385,7 @@ struct MarkdownBridgeTests {
         defer {
             window.orderOut(nil)
             window.contentView = nil
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: file)
         }
         NSApp.activate()
@@ -691,11 +691,11 @@ struct MarkdownBridgeTests {
 
     @Test func editingClearsOnlyRecoverableEditFeedbackAndDismissalKeepsText() async throws {
         let suite = "pad-feedback-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set("md", forKey: "pad.format")
         defaults.set(false, forKey: "pad.saveAutomatically")
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { defaults.discardDomain(suite) }
         let document = PadDocument(defaults: defaults, presentsWindow: false)
         document.text = "Keep this text\n"
         document.mountMarkdownEditor()
@@ -747,7 +747,7 @@ struct MarkdownBridgeTests {
     @Test(arguments: [false, true])
     func feedbackAppearanceAndDismissalRestoreNativeTyping(dark: Bool) async throws {
         let suite = "pad-feedback-appearance-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set("md", forKey: "pad.format")
         defaults.set(false, forKey: "pad.saveAutomatically")
@@ -765,7 +765,7 @@ struct MarkdownBridgeTests {
             document.editorSnapshot = nil
             window.orderOut(nil)
             window.contentView = nil
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
         try await waitUntil("the Markdown editor to be ready") { document.markdownEditor?.isReady == true }
         let editor = try #require(document.markdownEditor)
@@ -878,7 +878,7 @@ struct MarkdownBridgeTests {
 
     @Test func endedEditorProcessRestartsWithTheLatestTextAndNeverBlocksClosing() async throws {
         let suite = "pad-editor-ended-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         let document = PadDocument(defaults: defaults, presentsWindow: false)
         document.text = "Before"
         document.mountMarkdownEditor()
@@ -892,7 +892,7 @@ struct MarkdownBridgeTests {
             window.orderOut(nil)
             window.contentView = nil
             window.close()
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
         try await ready(editor)
         _ = try await editor.snapshot()
@@ -926,7 +926,7 @@ struct MarkdownBridgeTests {
 
     @Test func saveAsFormatRoundTripReloadsNativeEditsIntoTheMountedEditor() async throws {
         let suite = "pad-format-roundtrip-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         let folder = FileManager.default.temporaryDirectory.appending(path: suite)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var destination = folder.appending(path: "plain.txt")
@@ -945,7 +945,7 @@ struct MarkdownBridgeTests {
             window.contentView = nil
             window.close()
             try? FileManager.default.removeItem(at: folder)
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
         try await ready(editor)
         await document.saveAs()
@@ -1020,8 +1020,8 @@ struct MarkdownBridgeTests {
 
     @Test func queuedAndLiveKeystrokesKeepTheirOrderDuringFocusHandoff() async throws {
         let suite = "pad-input-order-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
+        defer { defaults.discardDomain(suite) }
         let document = PadDocument(defaults: defaults, presentsWindow: false)
         document.mountMarkdownEditor()
         let editor = try #require(document.markdownEditor)
@@ -1105,7 +1105,7 @@ struct MarkdownBridgeTests {
     @Test(arguments: [false, true])
     func linkPopoverUsesSelectionGeometryAndPreservesSource(nearBottom: Bool) async throws {
         let suite = "pad-link-geometry-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set(false, forKey: "pad.saveAutomatically")
         let activation = NSWorkspace.OpenConfiguration()
@@ -1119,7 +1119,7 @@ struct MarkdownBridgeTests {
         defer {
             document.editorSnapshot = nil
             window.orderOut(nil); window.contentView = nil
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
         let source = (nearBottom ? "One\n\nTwo\n\nThree\n\nFour\n\n" : "") + "Select café 🌍\r\n"
         document.text = source
@@ -1153,7 +1153,7 @@ struct MarkdownBridgeTests {
     @Test(arguments: [false, true])
     func problemsKeepNativeWindowBoundsAndRecoveryText(fileWindow: Bool) async throws {
         let suite = "pad-problem-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set(false, forKey: "pad.saveAutomatically")
         let file = FileManager.default.temporaryDirectory.appending(path: "\(suite).md")
@@ -1173,7 +1173,7 @@ struct MarkdownBridgeTests {
         defer {
             document.editorSnapshot = nil
             window.orderOut(nil); window.contentView = nil
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: file)
         }
         await settleRunLoop()
@@ -1294,8 +1294,8 @@ struct MarkdownBridgeTests {
 
     @Test func quickPadSwitchesBetweenMarkdownAndRTFThroughTheEditor() async throws {
         let suite = "pad-rtf-switch-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
+        defer { defaults.discardDomain(suite) }
         defaults.set("md", forKey: "pad.format")
         let alerts = AlertRecorder()
         alerts.confirms = true
@@ -1339,7 +1339,7 @@ struct MarkdownBridgeTests {
 
     @Test func rtfFileOpensTypesSavesAndReadsBack() async throws {
         let suite = "pad-rtf-file-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set(false, forKey: "pad.saveAutomatically")
         let folder = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
@@ -1357,7 +1357,7 @@ struct MarkdownBridgeTests {
         defer {
             window.orderOut(nil); window.contentView = nil
             NSApp.setActivationPolicy(oldPolicy)
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: folder)
         }
         try await waitUntil("the Markdown editor to mount") { document.markdownEditor != nil }

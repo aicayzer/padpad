@@ -285,7 +285,7 @@ import Testing
         defer { fixture.cleanUp() }
         let file = fixture.root.appending(path: "external.md")
         try Data("Keep this recovery copy".utf8).write(to: file)
-        let defaults = try #require(UserDefaults(suiteName: "pad-recovery-\(UUID().uuidString)"))
+        let defaults = try #require(UserDefaults.tracked(suiteName: "pad-recovery-\(UUID().uuidString)"))
         let alerts = AlertRecorder()
         let document = PadDocument(defaults: defaults, presentsWindow: false, role: .file, presentAlert: alerts.present)
         #expect(document.openDocument(file))
@@ -448,7 +448,7 @@ private struct ScratchFixture {
 
     init(resolveUnsavedChanges: @escaping @MainActor () -> PadUnsavedChangesDecision = { .cancel }) throws {
         suite = "pad-scratch-tests-\(UUID().uuidString)"
-        defaults = try #require(UserDefaults(suiteName: suite))
+        defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.setLifecyclePreferences(saveAutomatically: false)
         root = FileManager.default.temporaryDirectory.appending(path: suite)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -464,6 +464,6 @@ private struct ScratchFixture {
 
     func cleanUp() {
         try? FileManager.default.removeItem(at: root)
-        defaults.removePersistentDomain(forName: suite)
+        defaults.discardDomain(suite)
     }
 }

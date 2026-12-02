@@ -90,13 +90,13 @@ private struct ClipboardFixture {
     let suite = "pad-clipboard-\(UUID().uuidString)"
 
     init(format: String = "md") throws {
-        defaults = try #require(UserDefaults(suiteName: suite))
+        defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(format, forKey: "pad.format")
         document = PadDocument(defaults: defaults, presentsWindow: false)
     }
 
     func cleanUp() {
         pasteboard.releaseGlobally()
-        defaults.removePersistentDomain(forName: suite)
+        defaults.discardDomain(suite)
     }
 }

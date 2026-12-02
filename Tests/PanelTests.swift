@@ -10,7 +10,7 @@ struct PanelTests {
     @Test(arguments: [true, false])
     func quickPadUsesTheConfiguredWindowLevel(floating: Bool) throws {
         let suite = "pad-window-level-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set("txt", forKey: "pad.format")
         defaults.set(false, forKey: "pad.saveAutomatically")
@@ -19,7 +19,7 @@ struct PanelTests {
         defer {
             document.close()
             document.nativeWindow?.contentView = nil
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
 
         document.handleGlobalShortcut()
@@ -39,14 +39,14 @@ struct PanelTests {
 
     @Test func expandFillsTheScreenAndRestoresThePreviousFrame() throws {
         let suite = "pad-expand-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set("txt", forKey: "pad.format")
         let document = PadDocument(defaults: defaults, presentAlert: AlertRecorder().present)
         defer {
             document.close()
             document.nativeWindow?.contentView = nil
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
         document.handleGlobalShortcut()
         let panel = try #require(document.nativeWindow as? PadPanel)
@@ -66,7 +66,7 @@ struct PanelTests {
 
     @Test func hostingContentKeepsTheExplicitCompactWindowMinimum() async throws {
         let suite = "pad-sizing-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set("md", forKey: "pad.format")
         let folder = FileManager.default.temporaryDirectory.appending(path: suite)
@@ -79,7 +79,7 @@ struct PanelTests {
         defer {
             document.close()
             panel.contentView = nil
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: folder)
         }
         try await eventually("Markdown editor mounting") { document.markdownEditor?.isReady == true }
@@ -94,7 +94,7 @@ struct PanelTests {
 
     @Test func reopeningHiddenMarkdownDoesNotWaitForAnOffscreenSnapshot() async throws {
         let suite = "pad-reopen-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set("txt", forKey: "pad.format")
         defaults.set(false, forKey: "pad.saveAutomatically")
@@ -103,7 +103,7 @@ struct PanelTests {
             document.editorSnapshot = nil
             document.text = document.savedText
             document.close()
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
         document.newFile()
         document.text = "Retain this draft"
@@ -120,7 +120,7 @@ struct PanelTests {
 
     @Test func independentFileWindowsSaveRejectCollisionsAndResolveCloseDecisions() async throws {
         let suite = "pad-file-smoke-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set("txt", forKey: "pad.format")
         defaults.set(false, forKey: "pad.saveAutomatically")
@@ -144,7 +144,7 @@ struct PanelTests {
                 document.nativeWindow?.orderOut(nil)
                 document.close()
             }
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: root)
         }
         quick.newFile()
@@ -233,7 +233,7 @@ struct PanelTests {
         let root = FileManager.default.temporaryDirectory.appending(path: "pad-panel-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let suite = "pad-panel-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set("txt", forKey: "pad.format")
         let settings = AppSettings(defaults: defaults)
         let workspace = PadWorkspace(settings: settings, defaults: defaults, defaultFolder: root,
@@ -262,7 +262,7 @@ struct PanelTests {
             settingsWindow.close()
             document.close()
             panel.contentView = nil
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: root)
         }
         // Real key events arrive one character at a time, including before SwiftUI mounts.
@@ -350,7 +350,7 @@ struct PanelTests {
     @Test func failedCloseKeepsWindowAndDraftUntilSaveSucceeds() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "pad-close-\(UUID().uuidString)")
         let suite = "pad-close-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set("txt", forKey: "pad.format")
         defaults.setLifecyclePreferences(saveAutomatically: true)
         let alerts = AlertRecorder()
@@ -359,7 +359,7 @@ struct PanelTests {
             document.drafts.saveAutomatically = false
             document.text = document.savedText
             document.close()
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: root)
         }
         document.newFile()

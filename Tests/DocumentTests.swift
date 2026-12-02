@@ -28,7 +28,7 @@ import Testing
         let root = FileManager.default.temporaryDirectory.appending(path: "pad-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let suite = "pad-tests-\(UUID().uuidString)"
-        let defaults = suppliedDefaults ?? UserDefaults(suiteName: suite)!
+        let defaults = suppliedDefaults ?? UserDefaults.tracked(suiteName: suite)!
         if suppliedDefaults == nil, let format { defaults.set(format.rawValue, forKey: "pad.format") }
         if suppliedDefaults == nil, storedPreferences { defaults.setLifecyclePreferences(saveAutomatically: true) }
         var copiedPath: String?
@@ -41,8 +41,8 @@ import Testing
 
     @Test func cancelingFirstFolderSelectionRetainsDraftAndBlocksReplacement() throws {
         let suite = "pad-folder-cancel-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
+        defer { defaults.discardDomain(suite) }
         defaults.set("txt", forKey: "pad.format")
         defaults.setLifecyclePreferences(saveAutomatically: true)
         var requests = 0
@@ -65,11 +65,11 @@ import Testing
 
     @Test func firstSaveRemembersSelectedFolderAndLaterSavesReuseIt() throws {
         let suite = "pad-folder-save-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         let root = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
             try? FileManager.default.removeItem(at: root)
         }
         defaults.set("txt", forKey: "pad.format")
@@ -125,11 +125,11 @@ import Testing
 
     @Test func commandLineBooleanOverridesDoNotPersistPreferences() throws {
         let suite = "pad-argument-tests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         defer {
             defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain)
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
         for (argument, expected) in [("NO", false), ("YES", true)] {
             defaults.setVolatileDomain([
@@ -235,11 +235,11 @@ import Testing
 
     @Test func launchArgumentsOverrideStoredSavingAndNumberingSettings() throws {
         let suite = "pad-argument-saving-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         defer {
             defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain)
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
         defaults.setVolatileDomain(["pad.copyPathAfterSaving": "NO", "pad.resetNumberDaily": "NO"],
                                    forName: UserDefaults.argumentDomain)
@@ -1311,8 +1311,8 @@ import Testing
 
         // A workspace never makes a window for a refused file.
         let settingsSuite = "pad-rtf-refused-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: settingsSuite))
-        defer { defaults.removePersistentDomain(forName: settingsSuite) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: settingsSuite))
+        defer { defaults.discardDomain(settingsSuite) }
         let workspace = PadWorkspace(settings: AppSettings(defaults: defaults), defaults: defaults,
                                      presentsWindows: false, defaultFolder: root, presentAlert: alerts.present)
         workspace.open(picture)

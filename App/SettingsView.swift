@@ -368,6 +368,7 @@ struct SettingsView: View {
                 Text(address)
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("marfaAccount")
     }
 

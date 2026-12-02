@@ -294,7 +294,7 @@ private struct MessageFixture {
     private let suite = "pad-message-tests-\(UUID().uuidString)"
 
     init() throws {
-        defaults = try #require(UserDefaults(suiteName: suite))
+        defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set("txt", forKey: "pad.format")
         root = FileManager.default.temporaryDirectory.appending(path: suite)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -322,6 +322,6 @@ private struct MessageFixture {
 
     func cleanUp() {
         try? FileManager.default.removeItem(at: root)
-        defaults.removePersistentDomain(forName: suite)
+        defaults.discardDomain(suite)
     }
 }

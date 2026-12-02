@@ -15,11 +15,11 @@ struct MarfaServerTests {
         let unreachable = try Server(url: URL(string: "http://127.0.0.1:9")!, key: key)
         let run = UUID().uuidString.prefix(8).lowercased()
         let suite = "pad-marfa-server-\(run)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
         let root = FileManager.default.temporaryDirectory.appending(path: suite)
         defer {
             try? FileManager.default.removeItem(at: root)
-            defaults.removePersistentDomain(forName: suite)
+            defaults.discardDomain(suite)
         }
         defaults.setLifecyclePreferences(saveAutomatically: false)
         let settings = PadMarfaSettings(defaults: defaults)

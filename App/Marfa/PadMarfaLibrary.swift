@@ -389,6 +389,12 @@ final class PadMarfaLibrary {
     /// The name the owner gave themselves, where the sign-in lets PadPad read it. Nil while signed out, before it is
     /// read, or when Marfa can't be reached.
     private(set) var accountName: String?
+    /// What a sign-out could not prove, in words, until the next sign-in. Nil when the server's answers showed the
+    /// sign-in ended.
+    private(set) var signOutNotice: String?
+
+    static let unconfirmedSignOutNotice =
+        "Signed out of Marfa on this Mac. The server didn’t confirm it ended PadPad’s access, so check your Marfa’s settings."
     /// The newest notes, for History, read from the copy again after each change it tells. Empty while the copy is
     /// closed.
     private(set) var recentNotes: [Item] = []
@@ -721,6 +727,7 @@ final class PadMarfaLibrary {
     /// to becomes Marfa, which opens the copy. A `fresh` sign-in always opens the copy again, so it uses the new
     /// credential.
     private func finishSignIn(at address: URL, fresh: Bool, leftOut: [String] = []) async throws {
+        signOutNotice = nil
         let lacksType = (try? signIns.scopes(at: address)).map { SystemPadSignIns.lacks(settings.type, in: $0) } ?? false
         if !leftOut.isEmpty || lacksType {
             if settings.isOn, settings.serverURL == address {
@@ -1578,8 +1585,9 @@ final class PadMarfaLibrary {
             start()
             return .kept
         }
+        let outcome: SignOutOutcome
         do {
-            _ = try await signIns.signOut(of: address)
+            outcome = try await signIns.signOut(of: address)
         } catch {
             start()
             return .failed
@@ -1600,6 +1608,7 @@ final class PadMarfaLibrary {
         scopesLeftOut = []
         problem = nil
         settings.saveTo = .thisMac
+        signOutNotice = outcome == .notConfirmed ? Self.unconfirmedSignOutNotice : nil
         await switching?.value
         return .signedOut
     }

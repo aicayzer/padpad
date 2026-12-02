@@ -260,6 +260,7 @@ struct SettingsView: View {
                     Text("Sign in again to save notes as this type.").foregroundStyle(Color("ErrorColor"))
                 }
                 if let error = workspace.marfaError { Text(error).foregroundStyle(Color("ErrorColor")) }
+                if !marfa.isOn, let notice = workspace.marfa.signOutNotice { Text(notice) }
             }
             Section {
                 if marfa.isOn {

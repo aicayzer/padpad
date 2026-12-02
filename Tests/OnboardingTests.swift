@@ -174,11 +174,11 @@ private struct OnboardingFixture {
 
     init() {
         suite = "pad-onboarding-tests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suite)!
+        defaults = UserDefaults.tracked(suiteName: suite)!
         onboarding = PadOnboarding(defaults: defaults)
     }
 
     func cleanUp() {
-        defaults.removePersistentDomain(forName: suite)
+        defaults.discardDomain(suite)
     }
 }

@@ -281,7 +281,7 @@ private struct HistoryFixture {
 
     init() throws {
         suite = "pad-history-tests-\(UUID().uuidString)"
-        defaults = try #require(UserDefaults(suiteName: suite))
+        defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set("md", forKey: "pad.format")
         root = FileManager.default.temporaryDirectory.appending(path: suite)
@@ -300,6 +300,6 @@ private struct HistoryFixture {
 
     func cleanUp() {
         try? FileManager.default.removeItem(at: root)
-        defaults.removePersistentDomain(forName: suite)
+        defaults.discardDomain(suite)
     }
 }

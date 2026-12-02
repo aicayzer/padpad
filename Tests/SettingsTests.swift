@@ -25,8 +25,8 @@ import Testing
 
     @Test func freshSettingsUsePadDefaults() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         let settings = AppSettings(defaults: defaults)
         #expect(settings.showFormatToggle)
         #expect(settings.showInDock)
@@ -38,8 +38,8 @@ import Testing
 
     @Test func formatSwitchVisibilityPersistsIndependently() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         defaults.set("txt", forKey: "pad.format")
         let settings = AppSettings(defaults: defaults)
         settings.showFormatToggle = false
@@ -52,11 +52,11 @@ import Testing
     @Test func appearancePreferencesPersistIndependently() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
         let otherSuite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        let other = UserDefaults(suiteName: otherSuite)!
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        let other = UserDefaults.tracked(suiteName: otherSuite)!
         defer {
-            defaults.removePersistentDomain(forName: suite)
-            other.removePersistentDomain(forName: otherSuite)
+            defaults.discardDomain(suite)
+            other.discardDomain(otherSuite)
         }
         let settings = AppSettings(defaults: defaults)
         settings.menuBarItem = false
@@ -76,8 +76,8 @@ import Testing
     @Test(arguments: [AppAccess.dock, .menuBar, .both, .hidden])
     func accessPreservesExistingVisibilityPreferences(_ access: AppAccess) {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         defaults.set(access.showInDock, forKey: "showInDock")
         defaults.set(access.menuBarItem, forKey: "menuBarItem")
 
@@ -91,8 +91,8 @@ import Testing
 
     @Test func onlyTheAppsOwnSettingsChangeTheDockMembership() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         // A test host launches as a UI element; settings that tests create must never add it to the Dock.
         let hostPolicy = NSApp.activationPolicy()
         let settings = AppSettings(defaults: defaults)
@@ -114,8 +114,8 @@ import Testing
 
     @Test func hiddenAccessPersistsWithoutShortcut() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         let settings = AppSettings(defaults: defaults)
 
         settings.setAccess(.hidden)
@@ -128,8 +128,8 @@ import Testing
 
     @Test func widthPresetsAndExplicitCustomChoicePersist() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         let settings = AppSettings(defaults: defaults)
         #expect(settings.textColumnWidthChoice == .standard)
         settings.textColumnWidthChoice = .wide
@@ -147,8 +147,8 @@ import Testing
 
     @Test func existingCustomWidthIsPreservedAndSizeResetIsScoped() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         defaults.set(680.0, forKey: "textColumnWidth")
         let settings = AppSettings(defaults: defaults)
         #expect(settings.textColumnWidthChoice == .custom)
@@ -169,8 +169,8 @@ import Testing
 
     @Test func systemAccentUsesMacOSColor() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         let settings = AppSettings(defaults: defaults)
         settings.accent = .system
         #expect(settings.accentColor == Color(nsColor: .controlAccentColor))
@@ -178,8 +178,8 @@ import Testing
 
     @Test func draftsMenuIsTheAutomaticSavingSettingAsAChoice() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         let drafts = PadDraftSettings(defaults: defaults)
         #expect(drafts.keeping == .untilCleared)
         #expect(PadDraftKeeping.untilCleared.title == "Keep until cleared")
@@ -196,8 +196,8 @@ import Testing
     /// The defaults are today's behavior: Save to This Mac, so nothing leaves the Mac.
     @Test func saveToDefaultsToThisMacAndPersistsAndResets() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         let marfa = PadMarfaSettings(defaults: defaults)
         #expect(marfa.saveTo == .thisMac)
         #expect(!marfa.isOn)
@@ -235,8 +235,8 @@ import Testing
 
     @Test func eachSaveTakesOneTargetWithThePlaceTypeTagsAndProperties() throws {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         let marfa = PadMarfaSettings(defaults: defaults)
         marfa.saveTo = .marfa
         marfa.saved = .library
@@ -260,8 +260,8 @@ import Testing
 
     @Test func draftsFooterSaysWhereDraftsGo() {
         let suite = "pad-settings-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults.tracked(suiteName: suite)!
+        defer { defaults.discardDomain(suite) }
         let drafts = PadDraftSettings(defaults: defaults)
         let marfa = PadMarfaSettings(defaults: defaults)
         #expect(SettingsView.draftExplanation(drafts: drafts, marfa: marfa)

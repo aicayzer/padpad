@@ -763,7 +763,7 @@ import Testing
     }
 
     @Test func tagsAreTrimmedAndKeptOnce() throws {
-        let defaults = try #require(UserDefaults(suiteName: "pad-marfa-tags-\(UUID().uuidString)"))
+        let defaults = try #require(UserDefaults.tracked(suiteName: "pad-marfa-tags-\(UUID().uuidString)"))
         let settings = PadMarfaSettings(defaults: defaults)
         #expect(settings.tags.isEmpty)
         settings.setTags(PadMarfaSettings.tags(from: " inbox, ,work,inbox "))
@@ -1037,6 +1037,23 @@ import Testing
         #expect(fixture.settings.displayAddress == "marfa.example.com")
         _ = await fixture.library.signOut { _ in true }
         #expect(fixture.library.accountName == nil)
+    }
+
+    @Test func signingOutSaysSoOnlyWhenTheServerCouldNotConfirmTheEnd() async throws {
+        let confirmed = try await MarfaFixture(setup: .feed)
+        defer { confirmed.cleanUp() }
+        #expect(await confirmed.library.signOut { _ in true } == .signedOut)
+        #expect(confirmed.library.signOutNotice == nil)
+
+        let unconfirmed = try await MarfaFixture(setup: .feed)
+        defer { unconfirmed.cleanUp() }
+        unconfirmed.signIns.signOutOutcome = .notConfirmed
+        #expect(await unconfirmed.library.signOut { _ in true } == .signedOut)
+        #expect(unconfirmed.library.signOutNotice == PadMarfaLibrary.unconfirmedSignOutNotice)
+        #expect(!unconfirmed.library.isSignedIn)
+
+        try await unconfirmed.library.signInWithBrowser(to: try #require(unconfirmed.settings.serverURL))
+        #expect(unconfirmed.library.signOutNotice == nil)
     }
 
     @Test func signingOutReturnsSaveToToThisMac() async throws {
@@ -2063,7 +2080,7 @@ final class TitleOnServer: Sendable {
     @Test func theLibraryReportsAGrantThatLacksTheChosenType() throws {
         let memory = MemoryKeychain()
         _ = try memory.signIn(to: address, service: "test.pad", scopes: ["core.note:write"])
-        let defaults = try #require(UserDefaults(suiteName: "pad-marfa-grant-\(UUID().uuidString)"))
+        let defaults = try #require(UserDefaults.tracked(suiteName: "pad-marfa-grant-\(UUID().uuidString)"))
         let settings = PadMarfaSettings(defaults: defaults)
         settings.server = address.absoluteString
         let library = PadMarfaLibrary(settings: settings,
@@ -2753,6 +2770,7 @@ final class ScriptedSignIns: PadSignIns {
         var server: Server?
         var signOuts = 0
         var failSignOut = false
+        var signOutOutcome = SignOutOutcome.endedAtServer
         var failLookup = false
         var scopes: [String]?
         var name: String?
@@ -2770,6 +2788,11 @@ final class ScriptedSignIns: PadSignIns {
     }
 
     var signOuts: Int { state.withLock { $0.signOuts } }
+    /// What the next sign-outs report the server did.
+    var signOutOutcome: SignOutOutcome {
+        get { state.withLock { $0.signOutOutcome } }
+        set { state.withLock { $0.signOutOutcome = newValue } }
+    }
     var failSignOut: Bool {
         get { state.withLock { $0.failSignOut } }
         set { state.withLock { $0.failSignOut = newValue } }
@@ -2850,8 +2873,8 @@ final class ScriptedSignIns: PadSignIns {
             $0.signOuts += 1
             $0.server = nil
             $0.scopes = nil
+            return $0.signOutOutcome
         }
-        return .endedAtServer
     }
 }
 
@@ -3105,7 +3128,7 @@ struct MarfaFixture {
             settings.setup = destination
         } else {
             suite = "pad-marfa-tests-\(UUID().uuidString)"
-            defaults = try #require(UserDefaults(suiteName: suite))
+            defaults = try #require(UserDefaults.tracked(suiteName: suite))
             defaults.setLifecyclePreferences(saveAutomatically: false)
             root = FileManager.default.temporaryDirectory.appending(path: suite)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -3299,7 +3322,7 @@ struct MarfaFixture {
 
     func cleanUp() {
         try? FileManager.default.removeItem(at: root)
-        defaults.removePersistentDomain(forName: suite)
+        defaults.discardDomain(suite)
     }
 }
 

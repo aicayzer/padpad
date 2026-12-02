@@ -238,8 +238,8 @@ import UniformTypeIdentifiers
         let vault = folder.url.appending(path: "vault")
         let notes = vault.appending(path: "notes")
         let suite = "pad-grants-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
+        defer { defaults.discardDomain(suite) }
         let access = PadFolderAccess(defaults: defaults)
         #expect(access.folder(covering: notes) == nil)
         try access.grant(notes)
@@ -265,8 +265,8 @@ import UniformTypeIdentifiers
         let folder = try TemporaryFolder()
         defer { folder.remove() }
         let suite = "pad-request-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
+        defer { defaults.discardDomain(suite) }
         let access = PadFolderAccess(defaults: defaults)
         var offered: URL?
         access.chooseFolder = { start, _ in offered = start; return nil }
@@ -386,7 +386,7 @@ private struct ReferenceWorkspace {
 
     init() throws {
         suite = "pad-reference-tests-\(UUID().uuidString)"
-        defaults = try #require(UserDefaults(suiteName: suite))
+        defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(true, forKey: "pad.onboardingCompleted")
         defaults.set("md", forKey: "pad.format")
         defaults.set(false, forKey: "pad.saveAutomatically")
@@ -405,6 +405,6 @@ private struct ReferenceWorkspace {
 
     func cleanUp() {
         try? FileManager.default.removeItem(at: root)
-        defaults.removePersistentDomain(forName: suite)
+        defaults.discardDomain(suite)
     }
 }

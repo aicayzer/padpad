@@ -610,7 +610,7 @@ private struct FormatSwitchFixture {
         let choice = FolderChoice()
         folder = choice
         suite = "pad-format-tests-\(UUID().uuidString)"
-        defaults = try #require(UserDefaults(suiteName: suite))
+        defaults = try #require(UserDefaults.tracked(suiteName: suite))
         defaults.set(format.rawValue, forKey: "pad.format")
         root = FileManager.default.temporaryDirectory.appending(path: suite)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -629,7 +629,7 @@ private struct FormatSwitchFixture {
 
     func cleanUp() {
         try? FileManager.default.removeItem(at: root)
-        defaults.removePersistentDomain(forName: suite)
+        defaults.discardDomain(suite)
     }
 }
 

@@ -1593,6 +1593,7 @@ final class PadMarfaLibrary {
             return .failed
         }
         isSignedIn = false
+        signOutNotice = outcome == .notConfirmed ? Self.unconfirmedSignOutNotice : nil
         do {
             try await unsent.remove()
         } catch {
@@ -1608,7 +1609,6 @@ final class PadMarfaLibrary {
         scopesLeftOut = []
         problem = nil
         settings.saveTo = .thisMac
-        signOutNotice = outcome == .notConfirmed ? Self.unconfirmedSignOutNotice : nil
         await switching?.value
         return .signedOut
     }

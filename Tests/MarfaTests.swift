@@ -272,8 +272,8 @@ import Testing
         let updates = fixture.fake.writes.filter { $0.kind == .updateItem }
         #expect(updates.count == 4)
         #expect(fixture.fake.writes.allSatisfy { $0.verdict == .accepted })
-        // The fake moves the two edits queued behind the create onto the version its answer made.
-        #expect(updates.map(\.baseVersion) == [1, 1, 3, 4])
+        // The fake moves the edits queued behind the create and behind each edit onto the version its answer made.
+        #expect(updates.map(\.baseVersion) == [1, 2, 3, 4])
     }
 
     @Test func theCopyForgetsWritesOnceThePadHandledTheirAnswers() async throws {
@@ -1371,7 +1371,10 @@ import Testing
         #expect(window.isDirty, "the window showed unsafe text as saved")
         #expect(await window.flushToMarfa())
         #expect(window.marfaHoldsText())
-        fixture.fake.verdict = { _ in .accepted }
+        // The settled edit is refused, so only the window's edit carries the text. Were it taken, the real copy would
+        // drop the property from the window's edit as unchanged, which the fake can't model.
+        let refusal = Verdict.refused(Refusal(reason: "refused", code: "forbidden"))
+        fixture.fake.verdict = { $0.id == edit.id ? refusal : .accepted }
         try await fixture.drain()
         #expect(try await fixture.fake.copy.items.get(id)?.body == "Trip\nfirst\nmore")
     }

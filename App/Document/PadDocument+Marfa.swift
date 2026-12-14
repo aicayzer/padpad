@@ -311,12 +311,12 @@ extension PadDocument {
         return answers.filter(marfaLetsForget).map(\.id)
     }
 
-    /// Whether this pad lets the copy forget the write `answer` answers: Marfa took it or it failed alone, and the pad
+    /// Whether this pad lets the copy forget the write `answer` answers: Marfa took it, and the pad
     /// acted on it if it was about the pad's item or an item the pad left. Never a failure, which the library shows
     /// again first. While the pad's first text is being created, no answer about another item either, since it may be
     /// for the item the pad doesn't know yet.
     func marfaLetsForget(_ answer: PadMarfaAnswer) -> Bool {
-        guard marfa?.failure(of: answer.verdict) == nil, answer.isSettled else { return false }
+        guard marfa?.failure(of: answer.verdict) == nil, answer.wasTaken else { return false }
         guard let link = marfaLink else { return true }
         if let item = answer.itemID, item == link.itemID || link.earlier.contains(item) {
             return link.handled.contains(answer.id)

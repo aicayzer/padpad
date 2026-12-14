@@ -141,7 +141,7 @@ enum PadSignInOutcome: Error, Hashable, Sendable {
             case .refused(let code, _): self = Self.isHTTPStatus(code) ? .notMarfa : .refused
             case .stateMismatch, .issuerMismatch: self = .notVerified
             case .notAServer, .unreadable: self = .notMarfa
-            case .notSignedIn, .otherServer, .noRedirect, .keptSignInChanged: self = .failed
+            case .notSignedIn, .otherServer, .noRedirect, .keptSignInChanged, .invalidSoftwareId: self = .failed
             }
         } else if let error = error as? ASWebAuthenticationSessionError {
             switch error.code {

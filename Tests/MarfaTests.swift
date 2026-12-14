@@ -2725,17 +2725,6 @@ final class TitleOnServer: Sendable {
         #expect(pad.draftStatus == "Not sent. PadPad sends it when you sign in to Marfa again.")
     }
 
-    @Test func aFailedHydrationAfterASetAsideIsTriedAgainAndThenSends() async throws {
-        let failure = MarfaError.serverTooOld(served: "0.1", oldest: "0.2", message: "")
-        let fixture = try await MarfaFixture(setup: .feed, openFailures: [MarfaSetAsideTests.damaged],
-                                             hydrateFailures: [failure, failure])
-        defer { fixture.cleanUp() }
-        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
-        #expect(fixture.log.all == ["open failed", "set aside", "open", "hydrate failed", "hydrate failed", "hydrate",
-                                    "drain"])
-        #expect(fixture.pad.error == PadMarfaProblem.copySetAside(keptEverything: true).message)
-    }
-
     @Test func turningMarfaOnWhileKeptWritesDrainCancelsTheDrain() async throws {
         let fixture = try await MarfaFixture(setup: .off, unsent: (pads: 1, writes: 2), drain: .blocksFirst)
         defer { fixture.cleanUp() }
@@ -2899,8 +2888,8 @@ final class ScriptedSignIns: PadSignIns {
     }
 }
 
-/// What the library did to the store, in order: "unsent", "set aside", "open", "open failed", "hydrate",
-/// "hydrate failed", "drain".
+/// What the library did to the store, in order: "unsent", "set aside", "open", "open failed", "hydrate" for a fill it
+/// asked for, and "drain" for a drain of a store kept while Off.
 final class EventLog: Sendable {
     private let events = Mutex<[String]>([])
 
@@ -3024,7 +3013,50 @@ final class ScriptedReads {
     }
 }
 
-/// How the fixture's library drains the copy.
+/// Holds the library's settling of a drain the driver ran, so a test acts while the drain runs.
+final class DrainGate: Sendable {
+    private struct State {
+        var armed = false
+        var entered = false
+        var waiting: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = Mutex(State())
+
+    /// Whether a drain reached the gate since it was armed.
+    var entered: Bool { state.withLock { $0.entered } }
+
+    /// Makes the next drain wait at the gate until `open()`.
+    func arm() {
+        state.withLock {
+            $0.armed = true
+            $0.entered = false
+        }
+    }
+
+    func open() {
+        let waiting = state.withLock { state in
+            state.armed = false
+            defer { state.waiting = nil }
+            return state.waiting
+        }
+        waiting?.resume()
+    }
+
+    func pass() async {
+        await withCheckedContinuation { (waiting: CheckedContinuation<Void, Never>) in
+            let holds = state.withLock { state in
+                guard state.armed else { return false }
+                state.entered = true
+                state.waiting = waiting
+                return true
+            }
+            if !holds { waiting.resume() }
+        }
+    }
+}
+
+/// How the fixture's library drains a store kept while Off.
 enum FixtureDrain {
     /// Records the drain and sends nothing; a test drains the fake itself.
     case logged
@@ -3116,6 +3148,7 @@ struct MarfaFixture {
     let gate = AnswerGate()
     let pause = ManualPause()
     let alerts = AlertRecorder()
+    let drainGate = DrainGate()
     let defaults: UserDefaults
     private let suite: String
     /// The folder the fixture's drafts and files are saved in.
@@ -3123,9 +3156,12 @@ struct MarfaFixture {
 
     var pad: PadDocument { workspace.quickPad }
 
-    /// `unsent` is what the store holds before the library starts, `openFailures` what the first opens throw and
-    /// `hydrateFailures` what the first hydrations throw. `before` runs on the fake before the library starts.
-    /// Unless `hydrates` is false, it waits for the copy to hydrate when Marfa is on.
+    /// `unsent` is what the store holds before the library starts and `openFailures` what the first opens throw.
+    /// `before` runs on the fake before the library starts. Unless `hydrates` is false, it waits for the copy to hydrate
+    /// when Marfa is on.
+    ///
+    /// The copy's driver is held, so nothing reaches the fake's server until a test drains it, unless `sends`, when the
+    /// driver drains as it would in the app.
     ///
     /// `relaunching` starts PadPad again over an earlier fixture's copy and settings, as after quitting: a new
     /// workspace and library, the same queue, defaults and recovered drafts. The earlier library hears nothing more.
@@ -3134,8 +3170,7 @@ struct MarfaFixture {
     /// the store's unsent writes are read from its queue.
     init(setup destination: MarfaSetup, type: String = PadMarfaSettings.defaultType, signedIn: Bool = true,
          failLookup: Bool = false, unsent: (pads: Int, writes: Int) = (0, 0), openFailures: [any Error] = [],
-         setAside: Bool = true,
-         hydrateFailures: [any Error] = [], drain: FixtureDrain = .logged, reopens: Bool = false,
+         setAside: Bool = true, drain: FixtureDrain = .logged, reopens: Bool = false, sends: Bool = false,
          relaunching previous: MarfaFixture? = nil,
          before: (@MainActor (FakeCopy) async throws -> Void)? = nil, hydrates: Bool = true) async throws {
         let fake: FakeCopy
@@ -3144,6 +3179,8 @@ struct MarfaFixture {
             defaults = previous.defaults
             root = previous.root
             fake = previous.fake
+            // The earlier launch's driver sends nothing more.
+            await previous.library.driver?.hold()
             previous.silence()
             settings = PadMarfaSettings(defaults: defaults)
             settings.setup = destination
@@ -3171,8 +3208,8 @@ struct MarfaFixture {
             store.queue = { try await fake.copy.queue.all() }
         }
         let failures = Mutex(openFailures)
-        let hydrationFailures = Mutex(hydrateFailures)
         let blocked = Mutex(drain == .blocksFirst)
+        let drainGate = drainGate
         library = PadMarfaLibrary(settings: settings, signIns: signIns, store: root.appending(path: "copy.sqlite"),
                                   files: store.files,
                                   opener: { _, _ in
@@ -3183,12 +3220,9 @@ struct MarfaFixture {
                                       log.record("open")
                                       return fake.copy
                                   },
-                                  hydrator: { _, _ in
-                                      if let failure = hydrationFailures.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
-                                          log.record("hydrate failed")
-                                          throw failure
-                                      }
+                                  filler: { _, _ in
                                       log.record("hydrate")
+                                      return true
                                   },
                                   drainer: { copy in
                                       log.record("drain")
@@ -3206,12 +3240,21 @@ struct MarfaFixture {
                                           return nil
                                       }
                                   },
+                                  driverStart: { driver in if !sends { await driver.hold() } },
+                                  beforeSettling: { await drainGate.pass() },
                                   reader: { copy, id in try await reads.read(id, in: copy) },
-                                  closer: { copy in if !reopens { await copy.close() } },
+                                  closer: { copy, driver in
+                                      if reopens {
+                                          await driver?.hold()
+                                      } else if let driver {
+                                          await driver.close()
+                                      } else {
+                                          await copy.close()
+                                      }
+                                  },
                                   queueReader: { copy in try await reads.readQueue(of: copy) },
                                   writer: { copy, write in try await reads.queue(write, in: copy) },
-                                  binReader: { [bin] _, _, cursor in try await bin.page(after: cursor) },
-                                  retryDelay: { _ in .zero })
+                                  binReader: { [bin] _, _, cursor in try await bin.page(after: cursor) })
         let saved = root.appending(path: "Saved", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: true)
         workspace = PadWorkspace(settings: AppSettings(defaults: defaults), defaults: defaults, presentsWindows: false,

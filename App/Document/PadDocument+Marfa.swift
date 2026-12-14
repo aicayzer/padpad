@@ -761,7 +761,6 @@ extension PadDocument {
                     return true
                 }
             }
-            marfa.drainSoon()
             // A write Marfa didn't take, heard during a read, left the pad refused: it stays unsaved until Save.
             guard !link.refused else { return true }
             // The queue carries the pad's text again, so writes Marfa didn't take can go, as far as the guard allows.

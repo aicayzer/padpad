@@ -852,7 +852,7 @@ import Testing
     }
 
     @Test func signingOutCountsNoWriteStuckWithASpentKeyWhoseTextWasShown() async throws {
-        let fixture = try await MarfaFixture(setup: .feed, reopens: true)
+        let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
         let id = try await fixture.createSent("kept")
         _ = try await saveAfterASpentKey(fixture, on: id)
@@ -1590,7 +1590,7 @@ import Testing
 
     @Test func theSetAsideMessageStaysWhenTheServerAnswers() async throws {
         let fixture = try await MarfaFixture(setup: .feed, openFailures: [Self.damaged],
-                                             fillFailures: [URLError(.notConnectedToInternet)])
+                                             fillFailures: [URLError(.notConnectedToInternet)], hydrates: false)
         defer { fixture.cleanUp() }
         try await waitUntil("the fill to fail") { fixture.log.all.contains("hydrate") }
         var heard: [Change] = []

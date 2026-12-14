@@ -1965,7 +1965,7 @@ final class TitleOnServer: Sendable {
         }
     }
 
-    /// A write left blocked on a spent key at a quit is sent once more as PadPad opens the copy again.
+    /// A write left blocked on a spent key at a quit is sent once more once the next launch's copy follows the server.
     @Test func aWriteLeftOnASpentKeyIsSentOnceMoreAtTheNextLaunch() async throws {
         let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
@@ -1984,6 +1984,7 @@ final class TitleOnServer: Sendable {
         #expect(await fixture.workspace.prepareToTerminate())
         fixture.fake.verdict = { _ in .accepted }
         let relaunched = try await MarfaFixture(setup: .feed, sends: true, relaunching: fixture)
+        relaunched.fake.sendUpdate(CopyUpdate(reread: .parts(Reread.Parts()), connection: .following))
         try await waitUntil("the write to be sent again") {
             relaunched.fake.writes.contains { $0.id == spent.id && $0.verdict == .accepted }
         }
@@ -2129,6 +2130,57 @@ final class TitleOnServer: Sendable {
         #expect(fixture.fake.writes.contains { $0.id == create.id && $0.verdict == .accepted })
         #expect(pad.text == "sent as Marfa turns off")
         #expect(fixture.recovered.isEmpty)
+    }
+
+    /// A write blocked on a spent key that PadPad settled is never sent, though the driver hasn't released it yet: not
+    /// by a drain before the look through the queue withdraws it, and not by the next launch's driver while the server
+    /// can't be reached, which needs the server to withdraw it.
+    @Test(arguments: [false, true])
+    func aSettledWriteOnASpentKeyIsNeverSent(_ relaunching: Bool) async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let pad = fixture.pad
+        let id = try await fixture.createSent("kept")
+        fixture.fake.verdict = { $0.kind == .updateItem ? .blocked(reason: .keySpent) : .accepted }
+        pad.text = "kept\ndiscarded"
+        fixture.pause.fire()
+        _ = await pad.marfaSending?.value
+        try await fixture.drain()
+        let spent = try #require(fixture.updates(on: id).last)
+        try await fixture.heard(spent.id)
+        fixture.fake.verdict = { _ in .accepted }
+        // The person discards the text, and the look through the queue can't withdraw the write yet.
+        fixture.reads.queueAfter = { throw MarfaError.network(message: "offline") }
+        pad.text = "kept"
+        #expect(fixture.library.settle([spent.id], because: .discarded) == [spent.id])
+        var current = fixture
+        if relaunching {
+            #expect(await fixture.workspace.prepareToTerminate())
+            current = try await MarfaFixture(setup: .feed, sends: true, readsQueue: false, relaunching: fixture)
+            current.fake.sendUpdate(CopyUpdate(reread: .parts(Reread.Parts()), connection: .following))
+            _ = try await #require(current.library.driver).sendNow()
+        } else {
+            try await current.send()
+        }
+        #expect(!current.fake.writes.contains { $0.id == spent.id && $0.verdict == .accepted })
+        let driver = try #require(current.library.driver)
+        #expect(driver.standings(of: try await current.queued())[spent.id] == .blocked(.keySpent))
+        current.reads.queueAfter = nil
+        current.library.recoverSoon()
+        await current.library.recoveriesFinished()
+        #expect(try await current.queued().contains { $0.id == spent.id } == false)
+        #expect(!current.fake.writes.contains { $0.id == spent.id && $0.verdict == .accepted })
+        #expect(current.recovered.isEmpty)
+    }
+
+    /// A fill the driver runs by itself that Marfa forbids says the type isn't allowed, as one PadPad asks for does.
+    @Test func aForbiddenFillTheDriverRanSaysTheTypeIsNotAllowed() async throws {
+        let fixture = try await MarfaFixture(setup: .feed)
+        defer { fixture.cleanUp() }
+        let forbidden = MarfaError.forbidden(code: "forbidden", message: "", server: nil)
+        fixture.fake.sendUpdate(CopyUpdate(reread: .parts(Reread.Parts()), connection: .needsHydration(forbidden)))
+        try await waitUntil("the problem to show") { fixture.library.problem == .typeNotAllowed }
+        #expect(fixture.pad.error == PadMarfaProblem.typeNotAllowed.message)
     }
 
     /// Lets the held driver drain, and returns once the drain waits at the gate before PadPad settles it.
@@ -3383,10 +3435,14 @@ struct MarfaFixture {
     ///
     /// With `reopens`, closing the copy leaves the fake open, so turning Marfa off and on again opens it again, and
     /// the store's unsent writes are read from its queue.
+    ///
+    /// Without `readsQueue`, the library's reads of the queue fail until a test clears `reads.queueAfter`, so a look
+    /// through the queue withdraws nothing, as while the server can't be reached.
     init(setup destination: MarfaSetup, type: String = PadMarfaSettings.defaultType, signedIn: Bool = true,
          failLookup: Bool = false, unsent: (pads: Int, writes: Int) = (0, 0), openFailures: [any Error] = [],
          fillFailures: [any Error] = [],
          setAside: Bool = true, drain: FixtureDrain = .logged, reopens: Bool = false, sends: Bool = false,
+         readsQueue: Bool = true,
          relaunching previous: MarfaFixture? = nil,
          before: (@MainActor (FakeCopy) async throws -> Void)? = nil, hydrates: Bool = true) async throws {
         let fake: FakeCopy
@@ -3493,6 +3549,7 @@ struct MarfaFixture {
             return deliver?(heard) ?? []
         }
         pad.marfaPause = pause
+        if !readsQueue { reads.queueAfter = { throw MarfaError.network(message: "offline") } }
         try await before?(fake)
         workspace.restoreRecoveredDrafts()
         library.start()

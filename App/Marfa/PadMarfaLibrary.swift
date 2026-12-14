@@ -318,9 +318,9 @@ struct PadTrashFailure: Equatable {
 
 /// PadPad's one working copy of a Marfa: opened with the sign-in's server and kept in step by the package's
 /// `CopyDriver`, which hydrates it with the granted types, follows it, sends its queue, and releases a write blocked on a
-/// spent key once. Writes land in the copy's queue at once and reach the server when it answers, so nothing waits on the
-/// network to type, close, clear or quit. The library keeps what PadPad decides: which answered writes leave the queue,
-/// and what Marfa didn't take.
+/// spent key once, unless PadPad settled it. Writes land in the copy's queue at once and reach the server when it
+/// answers, so nothing waits on the network to type, close, clear or quit. The library keeps what PadPad decides: which
+/// answered writes leave the queue, and what Marfa didn't take.
 @MainActor
 @Observable
 final class PadMarfaLibrary {
@@ -848,11 +848,13 @@ final class PadMarfaLibrary {
     }
 
     /// The driver for `copy`. It fills the copy with the types the sign-in reaches, and leaves answered writes for the
-    /// pads to clear. Each drain's answers reach the pads before the driver reads the queue again.
+    /// pads to clear. Each drain's answers reach the pads before the driver reads the queue again. It never releases a
+    /// settled write, whose text PadPad already showed.
     private func makeDriver(for copy: WorkingCopy) -> CopyDriver {
         let beforeSettling = beforeSettling
         return CopyDriver(copy: copy, hydrating: CopyHydration(types: heldTypes, tier: .all),
-                          answeredWrites: .clearedByApp, afterDrain: { [weak self] report in
+                          answeredWrites: .clearedByApp, neverReleasing: settings.settledWrites,
+                          afterDrain: { [weak self] report in
                               await beforeSettling()
                               await self?.drained(report, from: copy)
                           })
@@ -868,6 +870,8 @@ final class PadMarfaLibrary {
     private func didOpen(_ copy: WorkingCopy, driver: CopyDriver, setAside: Bool?) {
         self.copy = copy
         self.driver = driver
+        // Writes settled while the driver started.
+        driver.neverRelease(settings.settledWrites)
         wasFollowing = false
         refreshNoteTypes()
         let changes = copy.changes()
@@ -894,19 +898,6 @@ final class PadMarfaLibrary {
         onOpen?()
         recoverSoon()
         refreshRecentNotes()
-        releaseSpentKeys(of: driver)
-    }
-
-    /// The driver releases a write blocked on a spent key only in a drain of its own, so a store that kept one asks for
-    /// a drain, once the look through the queue has withdrawn those whose text the person already saw.
-    private func releaseSpentKeys(of driver: CopyDriver) {
-        Task { [weak self] in
-            await self?.recoveriesFinished()
-            guard let self, self.driver === driver,
-                  let writes = try? await self.queuedWrites(in: driver.copy),
-                  writes.contains(where: { Self.spent($0.verdict) }) else { return }
-            await driver.sendNow()
-        }
     }
 
     private func handle(_ change: Change, from copy: WorkingCopy) {
@@ -949,7 +940,8 @@ final class PadMarfaLibrary {
         wasFollowing = update.connection == .following
         switch update.connection {
         case .keyRefused: problem = .signedOut
-        case .stopped(let error): if let found = PadMarfaProblem(error) { problem = found }
+        // A fill the driver ran itself failed, such as one the sign-in may not read the type for.
+        case .stopped(let error), .needsHydration(let error?): if let found = PadMarfaProblem(error) { problem = found }
         case .following:
             serverAnswered()
             guard !followed, let driver else { break }
@@ -1061,6 +1053,8 @@ final class PadMarfaLibrary {
         let settling = writes.subtracting(onlyCopies?(writes) ?? [])
         guard !settling.isEmpty else { return [] }
         settings.settledWrites.formUnion(settling)
+        // In the same step, so no drain releases one and sends text the person may have discarded.
+        driver?.neverRelease(settling)
         recoverSoon()
         return settling
     }
@@ -1123,18 +1117,7 @@ final class PadMarfaLibrary {
     private func recover(in copy: WorkingCopy) async {
         guard onFailure != nil else { return }
         let known = settings.settledWrites
-        guard var writes = try? await queuedWrites(in: copy) else { return }
-        // The driver notes a release after the queue shows it, so a write it released may read as blocked again until
-        // a read that began after the note.
-        var spentForGood = Set(writes.filter { Self.spent($0.verdict) && !goesAgain($0) }.map(\.id))
-        if !spentForGood.isEmpty {
-            guard let again = try? await queuedWrites(in: copy) else { return }
-            writes = again
-            spentForGood.formIntersection(writes.filter { Self.spent($0.verdict) }.map(\.id))
-        }
-        let failure = { (write: QueuedWrite) in
-            Self.spent(write.verdict) && !spentForGood.contains(write.id) ? nil : PadMarfaFailure(write.verdict)
-        }
+        guard let writes = try? await queuedWrites(in: copy) else { return }
         let gone = known.subtracting(writes.map(\.id))
         if !gone.isEmpty { settings.settledWrites.subtract(gone) }
         var keys: [String] = []
@@ -1142,7 +1125,7 @@ final class PadMarfaLibrary {
         var grouped = Set<String>()
         for write in writes where !known.contains(write.id) && !Self.movesTrash(write.kind) {
             // A write waiting on a failed one is refused with it, so it is shown and taken with it.
-            let joins = failure(write) != nil
+            let joins = failure(of: write) != nil
                 || (write.verdict == nil && !grouped.isDisjoint(with: write.dependsOn))
             guard joins else { continue }
             let key = write.itemId ?? write.id
@@ -1151,7 +1134,7 @@ final class PadMarfaLibrary {
             grouped.insert(write.id)
         }
         for key in keys {
-            guard let group = groups[key], let recovery = await recovery(of: group, failure: failure, in: copy)
+            guard let group = groups[key], let recovery = await recovery(of: group, in: copy)
             else { continue }
             // A pad learns of its write only once the write is queued, so writes Marfa answered before then would look
             // like no pad's. The look runs again once no write is on its way into the queue.
@@ -1162,7 +1145,7 @@ final class PadMarfaLibrary {
             guard let onFailure, settings.settledWrites.isDisjoint(with: recovery.writes) else { continue }
             if let reason = onFailure(recovery) { settle(recovery.writes, because: reason) }
         }
-        let trashLetGo = await tellTrashFailures(in: writes, known: known, failure: failure, copy: copy)
+        let trashLetGo = await tellTrashFailures(in: writes, known: known, copy: copy)
         let settled = settings.settledWrites
         var forget: [String] = []
         // Latest first, so a write goes before the one it depends on.
@@ -1184,9 +1167,8 @@ final class PadMarfaLibrary {
     }
 
     /// The title and text an item's failed writes carried, in queue order, and the item's own for what they didn't.
-    private func recovery(of group: [QueuedWrite], failure failed: (QueuedWrite) -> PadMarfaFailure?,
-                          in copy: WorkingCopy) async -> PadMarfaRecovery? {
-        guard let failure = group.lazy.compactMap(failed).first else { return nil }
+    private func recovery(of group: [QueuedWrite], in copy: WorkingCopy) async -> PadMarfaRecovery? {
+        guard let failure = group.lazy.compactMap({ self.failure(of: $0) }).first else { return nil }
         var type: String?
         // A cleared property holds nil.
         var properties: [String: String?] = [:]
@@ -1208,7 +1190,7 @@ final class PadMarfaLibrary {
         guard let first = group.first else { return nil }
         return PadMarfaRecovery(
             id: first.id, writes: Set(group.map(\.id)), itemID: itemID,
-            createFailed: group.contains { $0.kind == .createItem && failed($0) != nil },
+            createFailed: group.contains { $0.kind == .createItem && self.failure(of: $0) != nil },
             failure: failure,
             title: properties[titleField].map { $0 ?? "" } ?? row?.title,
             body: properties[bodyField].map { $0 ?? "" } ?? row?.body)
@@ -1225,11 +1207,10 @@ final class PadMarfaLibrary {
     /// lets it go: a refused one is discarded and a held one withdrawn, which puts the note back where it was. A move
     /// to the Trash of a note already there or gone did what it was for, so it goes without a word. Returns whether it
     /// let any move go.
-    private func tellTrashFailures(in writes: [QueuedWrite], known: Set<String>,
-                                   failure failed: (QueuedWrite) -> PadMarfaFailure?, copy: WorkingCopy) async -> Bool {
+    private func tellTrashFailures(in writes: [QueuedWrite], known: Set<String>, copy: WorkingCopy) async -> Bool {
         var letGo = false
         for write in writes where Self.movesTrash(write.kind) && !known.contains(write.id) {
-            guard let failure = failed(write),
+            guard let failure = self.failure(of: write),
                   !settle([write.id], because: .carriesNoText).isEmpty else { continue }
             letGo = true
             let code = PadTrashFailure.code(of: write.verdict)

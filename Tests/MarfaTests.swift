@@ -1086,7 +1086,7 @@ import Testing
     @Test func signingOutFromSettingsCountsUnsentWritesAndCancelKeepsMarfa() async throws {
         let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
-        fixture.store.unsent = (pads: 1, writes: 2)
+        try await fixture.queueUnsent(pads: 1)
         fixture.alerts.confirms = false
         await fixture.workspace.signOutOfMarfa()
         #expect(fixture.alerts.alerts == [.signOutUnsent(pads: 1)])
@@ -1310,7 +1310,7 @@ import Testing
         pad.text = "kept\nsecret"
         fixture.pause.fire()
         _ = await pad.marfaSending?.value
-        try await fixture.drain()
+        try await fixture.send()
         try await waitUntil("the pad to stop sending") { pad.marfaLink?.refused == true }
         await fixture.library.recoveriesFinished()
         pad.resolveUnsavedChanges = { .discard }
@@ -1518,7 +1518,7 @@ import Testing
         pad.text = "kept\nsecret"
         fixture.pause.fire()
         _ = await pad.marfaSending?.value
-        try await fixture.drain()
+        try await fixture.send()
         try await waitUntil("the pad to stop sending") { pad.marfaLink?.refused == true }
         await fixture.library.recoveriesFinished()
         let spent = try #require(fixture.updates(on: id).last)
@@ -1932,7 +1932,7 @@ final class TitleOnServer: Sendable {
     @Test func signingOutWithUnsentChangesAsksFirstAndKeepsThemWhenDeclined() async throws {
         let fixture = try await MarfaFixture(setup: .feed)
         defer { fixture.cleanUp() }
-        fixture.store.unsent = (pads: 2, writes: 5)
+        try await fixture.queueUnsent(pads: 2)
         var asked: [Int] = []
         let result = await fixture.library.signOut { pads in
             asked.append(pads)
@@ -1953,7 +1953,6 @@ final class TitleOnServer: Sendable {
         pad.text = "unsent"
         fixture.pause.fire()
         _ = await pad.marfaSending?.value
-        fixture.store.unsent = (pads: 1, writes: 2)
         let result = await fixture.library.signOut { _ in true }
         #expect(result == .signedOut)
         #expect(fixture.signIns.signOuts == 1)
@@ -1992,7 +1991,7 @@ final class TitleOnServer: Sendable {
     @Test func resetAppStopsWhenThePersonKeepsUnsentChanges() async throws {
         let fixture = try await MarfaFixture(setup: .library)
         defer { fixture.cleanUp() }
-        fixture.store.unsent = (pads: 1, writes: 1)
+        try await fixture.queueUnsent(pads: 1)
         await fixture.workspace.resetApp()
         #expect(fixture.alerts.alerts == [.signOutUnsent(pads: 1)])
         #expect(fixture.settings.setup == .library)
@@ -3156,7 +3155,8 @@ struct MarfaFixture {
 
     var pad: PadDocument { workspace.quickPad }
 
-    /// `unsent` is what the store holds before the library starts and `openFailures` what the first opens throw.
+    /// `unsent` is what the store holds before the library starts, `openFailures` what the first opens throw and
+    /// `fillFailures` what the first fills the library asks for throw.
     /// `before` runs on the fake before the library starts. Unless `hydrates` is false, it waits for the copy to hydrate
     /// when Marfa is on.
     ///
@@ -3170,6 +3170,7 @@ struct MarfaFixture {
     /// the store's unsent writes are read from its queue.
     init(setup destination: MarfaSetup, type: String = PadMarfaSettings.defaultType, signedIn: Bool = true,
          failLookup: Bool = false, unsent: (pads: Int, writes: Int) = (0, 0), openFailures: [any Error] = [],
+         fillFailures: [any Error] = [],
          setAside: Bool = true, drain: FixtureDrain = .logged, reopens: Bool = false, sends: Bool = false,
          relaunching previous: MarfaFixture? = nil,
          before: (@MainActor (FakeCopy) async throws -> Void)? = nil, hydrates: Bool = true) async throws {
@@ -3208,6 +3209,7 @@ struct MarfaFixture {
             store.queue = { try await fake.copy.queue.all() }
         }
         let failures = Mutex(openFailures)
+        let fillFailures = Mutex(fillFailures)
         let blocked = Mutex(drain == .blocksFirst)
         let drainGate = drainGate
         library = PadMarfaLibrary(settings: settings, signIns: signIns, store: root.appending(path: "copy.sqlite"),
@@ -3222,6 +3224,9 @@ struct MarfaFixture {
                                   },
                                   filler: { _, _ in
                                       log.record("hydrate")
+                                      if let failure = fillFailures.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
+                                          throw failure
+                                      }
                                       return true
                                   },
                                   drainer: { copy in
@@ -3332,6 +3337,15 @@ struct MarfaFixture {
         _ = try await fake.copy.queue.drain()
     }
 
+    /// Sends the queue through the copy's driver, as PadPad does, so a write blocked on a spent key is released once.
+    /// The driver is held again afterwards.
+    func send() async throws {
+        let driver = try #require(library.driver)
+        driver.resume()
+        _ = await driver.sendNow()
+        await driver.hold()
+    }
+
     /// Lets the pad hear the answers the gate held, and forgets those the pad handled.
     func releaseAnswers() async throws {
         let held = gate.release()
@@ -3377,6 +3391,19 @@ struct MarfaFixture {
         try await drain()
         guard !gate.holding, fake.writes.contains(where: { $0.id == write.id && $0.verdict != nil }) else { return }
         try await heard(write.id)
+    }
+
+    /// Queues a note on each of `pads` items that the server hasn't taken, with a second write on the first.
+    func queueUnsent(pads: Int) async throws {
+        var first: String?
+        for pad in 0..<pads {
+            let write = try await fake.copy.items.create(Draft(type: "core.note",
+                                                               properties: ["body": .string("unsent \(pad)")]))
+            first = first ?? write.itemId
+        }
+        if let first {
+            _ = try await fake.copy.items.update(first, Edit(properties: ["body": "unsent again"], baseVersion: 0))
+        }
     }
 
     /// The writes the copy's queue still holds.

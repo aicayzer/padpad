@@ -821,7 +821,7 @@ import Testing
         fixture.pause.fire()
         _ = await pad.marfaSending?.value
         let stuck = try #require(fixture.updates(on: id).last)
-        try await fixture.drain()
+        try await fixture.send()
         try await waitUntil("the pad to stop sending") { pad.marfaLink?.refused == true }
         await fixture.library.recoveriesFinished()
         fixture.fake.verdict = { _ in .accepted }
@@ -1481,12 +1481,13 @@ import Testing
         }
     }
 
+    /// Marfa's core sends nothing from a set-aside copy until it is filled, so PadPad only opens and fills it.
     @Test(arguments: [true, false])
-    func aDamagedCopyIsSetAsideAndHydratedBeforeItSends(_ keptEverything: Bool) async throws {
+    func aDamagedCopyIsSetAsideAndFilled(_ keptEverything: Bool) async throws {
         let fixture = try await MarfaFixture(setup: .feed, openFailures: [Self.damaged], setAside: keptEverything)
         defer { fixture.cleanUp() }
-        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
-        #expect(fixture.log.all == ["open failed", "set aside", "open", "hydrate", "drain"])
+        try await waitUntil("the copy to fill") { fixture.log.all.contains("hydrate") }
+        #expect(fixture.log.all == ["open failed", "set aside", "open", "hydrate"])
         #expect(fixture.pad.error == PadMarfaProblem.copySetAside(keptEverything: keptEverything).message)
     }
 
@@ -1494,7 +1495,7 @@ import Testing
     @Test func aRenameKeepsTheMarfaWideProblem() async throws {
         let fixture = try await MarfaFixture(setup: .feed, openFailures: [Self.damaged])
         defer { fixture.cleanUp() }
-        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
+        try await waitUntil("the copy to fill") { fixture.log.all.contains("hydrate") }
         let problem = PadMarfaProblem.copySetAside(keptEverything: true).message
         #expect(fixture.pad.error == problem)
         fixture.pad.text = "Trip"
@@ -1505,7 +1506,7 @@ import Testing
     @Test func aFormatChangeKeepsTheMarfaWideProblem() async throws {
         let fixture = try await MarfaFixture(setup: .feed, openFailures: [Self.damaged])
         defer { fixture.cleanUp() }
-        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
+        try await waitUntil("the copy to fill") { fixture.log.all.contains("hydrate") }
         let problem = PadMarfaProblem.copySetAside(keptEverything: true).message
         #expect(fixture.pad.error == problem)
         fixture.pad.text = "Trip"
@@ -1566,10 +1567,17 @@ import Testing
             await fixture.library.keptWritesDrained()
             fixture.settings.setup = .feed
             await fixture.library.switching?.value
+            try await waitUntil("the copy to fill again") { fixture.log.count("hydrate") == 2 }
         } else {
-            fixture.fake.sendUpdate(CopyUpdate(reread: .parts(Reread.Parts()), connection: .needsHydration(nil)))
+            var hydrated = false
+            let forward = fixture.library.onHydrate
+            fixture.library.onHydrate = {
+                hydrated = true
+                forward?()
+            }
+            fixture.fake.send(Change(origin: .refreshed(.hydrated), itemId: nil, edgeId: nil))
+            try await waitUntil("the copy to fill again") { hydrated }
         }
-        try await waitUntil("the copy to hydrate again") { fixture.log.count("hydrate") == 2 }
         await fixture.library.recoveriesFinished()
         try await fixture.drain()
         let relaunched = try await MarfaFixture(setup: .feed, relaunching: fixture)
@@ -1581,9 +1589,10 @@ import Testing
     }
 
     @Test func theSetAsideMessageStaysWhenTheServerAnswers() async throws {
-        let fixture = try await MarfaFixture(setup: .feed, openFailures: [Self.damaged])
+        let fixture = try await MarfaFixture(setup: .feed, openFailures: [Self.damaged],
+                                             fillFailures: [URLError(.notConnectedToInternet)])
         defer { fixture.cleanUp() }
-        try await waitUntil("the carried writes to drain") { fixture.log.all.contains("drain") }
+        try await waitUntil("the fill to fail") { fixture.log.all.contains("hydrate") }
         var heard: [Change] = []
         let forward = fixture.library.onChange
         fixture.library.onChange = { change in
@@ -1594,11 +1603,9 @@ import Testing
         fixture.fake.send(Change(origin: .queueDrained(DrainReport()), itemId: nil, edgeId: nil))
         try await waitUntil("the library to hear the server") { heard.count == 2 }
         #expect(fixture.library.problem == .copySetAside(keptEverything: true))
-        // An update asking for a hydration comes after the one saying the copy follows, so the hydration shows both
-        // were handled.
+        // The copy following again tries the fill that failed, so the second fill shows the update was handled.
         fixture.fake.sendUpdate(CopyUpdate(reread: .parts(Reread.Parts()), connection: .following))
-        fixture.fake.sendUpdate(CopyUpdate(reread: .parts(Reread.Parts()), connection: .needsHydration(nil)))
-        try await waitUntil("the copy to hydrate again") { fixture.log.count("hydrate") == 2 }
+        try await waitUntil("the fill to be tried again") { fixture.log.count("hydrate") == 2 }
         #expect(fixture.library.problem == .copySetAside(keptEverything: true))
     }
 }

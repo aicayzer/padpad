@@ -1032,6 +1032,8 @@ final class Walk {
             for id in answered {
                 try await waitUntil("the pad to hear the answer to \(id)") { [fixture] in fixture.answers.contains(id) }
             }
+            // The driver releases each write blocked on a spent key once, and the server spends the key again.
+            if outcome == .keySpent { try await fixture.send() }
         }
         try await quiesce()
         // Another device's change reaches PadPad from the server once the server took it.

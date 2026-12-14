@@ -2004,7 +2004,9 @@ final class TitleOnServer: Sendable {
         fixture.gate.holding = true
         pad.text = "answered before the quit"
         fixture.pause.fire()
-        _ = await pad.marfaSending?.value
+        await fixture.idle()
+        // The pad also reads answers from the queue when the copy changes, so it hears none of the copy's changes.
+        fixture.library.onChange = nil
         try await fixture.drain()
         let create = try #require(fixture.creates.last)
         #expect(create.verdict == .accepted)

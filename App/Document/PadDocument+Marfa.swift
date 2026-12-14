@@ -1013,14 +1013,9 @@ extension PadDocument {
     }
 
     private func reportMarfa(_ error: any Error, hydrated: Bool) {
-        if let error = error as? MarfaError {
-            switch error {
-            // The copy can't take a pad of a type it hasn't read yet; the pad sends again once it has.
-            case .hydrationIncomplete: return
-            case .unknownType where !hydrated: return
-            default: break
-            }
-        }
+        // The copy can't take a pad of a type it hasn't read yet; the pad sends again once it has. A copy that needs a
+        // fill is no problem of the pad's either (`PadMarfaProblem`).
+        if case .unknownType? = error as? MarfaError, !hydrated { return }
         guard let problem = PadMarfaProblem(error) else { return }
         notice = nil
         self.error = problem.message

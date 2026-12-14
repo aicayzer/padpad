@@ -89,6 +89,15 @@ struct PadMarfaAnswer: Equatable, Sendable {
         self.init(id: write.id, kind: write.kind, itemID: write.itemId, verdict: write.verdict)
     }
 
+    /// Whether Marfa took the write: accepted, merged or conflicted. The copy forgets only these. A refused write that
+    /// carries no text, such as a move to the Trash, is forgotten too, and its refusal would go untold.
+    var wasTaken: Bool {
+        switch verdict {
+        case .accepted?, .merged?, .conflicted?: true
+        case .refused?, .blocked?, .dead?, nil: false
+        }
+    }
+
     /// Whether the server settled the write. An unanswered write and a blocked one may still change the item.
     var isSettled: Bool {
         switch verdict {
@@ -971,12 +980,14 @@ final class PadMarfaLibrary {
         answered(verdicts.map(PadMarfaAnswer.init))
     }
 
-    /// A failure is never forgotten here: the look through the queue shows its text again first.
+    /// Only a write Marfa took is returned. A failure is never forgotten here: the look through the queue shows its
+    /// text again first.
     private func answered(_ answers: [PadMarfaAnswer]) -> [String] {
         guard !answers.isEmpty else { return [] }
         for answer in answers { if let verdict = answer.verdict { record(verdict, for: answer.id) } }
         let failed = Set(answers.filter { failure(of: $0.verdict) != nil }.map(\.id))
-        let forget = (onAnswers?(answers) ?? []).filter { !failed.contains($0) }
+        let taken = Set(answers.filter(\.wasTaken).map(\.id))
+        let forget = (onAnswers?(answers) ?? []).filter { taken.contains($0) && !failed.contains($0) }
         if !failed.isEmpty { recoverSoon() }
         return forget
     }
@@ -1095,7 +1106,7 @@ final class PadMarfaLibrary {
                 break
             case .blocked?, .dead?:
                 if let taken = try? await copy.queue.withdraw(write.id), !taken.isEmpty { recoversAgain = true }
-            default:
+            case .accepted?, .merged?, .conflicted?:
                 forget.append(write.id)
             }
         }

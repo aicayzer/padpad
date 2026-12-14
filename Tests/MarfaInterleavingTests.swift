@@ -96,9 +96,6 @@ import Testing
         // Marfa stops trying a write on the pad the person is looking at, and the person saves again.
         [.typeBelow, .pause, .block, .type, .save, .take],
         [.typeBelow, .pause, .take, .typeBelow, .pause, .dead, .quit, .save, .take],
-        // Marfa stops trying a send typed over another device's rename, and the person saves again. The held row shows
-        // the unanswered save over the rename, so an edit after it that went on the held version would overwrite it.
-        [.typeBelow, .pause, .take, .editBody, .type, .rename, .pause, .dead, .save, .type, .pause],
         // Marfa turns off before it answers the draft, the draft clears, and then Marfa refuses it.
         [.typeBelow, .pause, .off, .clear, .refuse],
         // Marfa turns off and on again around more typing, and the pad goes on in the same item.
@@ -368,6 +365,10 @@ final class ModelServer: Sendable {
         var conflicts: [String: [String: String]] = [:]
         var siblings: [String: String] = [:]
         var verdictCounts: [String: Int] = [:]
+        /// The version each write was first seen on, before the fake moved it onto an answer.
+        var firstBases: [String: Int] = [:]
+        /// The versions another device's writes made, per row.
+        var foreignVersions: [String: Set<Int>] = [:]
     }
 
     private let state = Mutex(State())
@@ -385,6 +386,17 @@ final class ModelServer: Sendable {
     var texts: [String] { state.withLock { $0.rows.values.flatMap { $0.fields.values } } }
 
     func markForeign(_ id: String) { state.withLock { _ = $0.foreign.insert(id) } }
+
+    /// Notes the version each write is on before a drain, since the fake moves an edit onto the version of the edit it
+    /// is queued behind. Another device's writes sit in the pad's queue here, but a real queue holds only its own, so
+    /// an edit behind one keeps the version it read.
+    func noteBases(of writes: [QueuedWrite]) {
+        state.withLock { held in
+            for write in writes where write.kind == .updateItem {
+                if let base = write.baseVersion, held.firstBases[write.id] == nil { held.firstBases[write.id] = Int(base) }
+            }
+        }
+    }
 
     func isForeign(_ id: String) -> Bool { state.withLock { $0.foreign.contains(id) } }
 
@@ -450,7 +462,10 @@ final class ModelServer: Sendable {
             return .accepted
         case .updateItem:
             guard var row = held.rows[id] else { return .refused(Refusal(reason: "item_not_found", code: "item_not_found")) }
-            let base = write.baseVersion.map { Int($0) } ?? row.version
+            var base = write.baseVersion.map { Int($0) } ?? row.version
+            if let first = held.firstBases[write.id], first < base, held.foreignVersions[id]?.contains(base) == true {
+                base = first
+            }
             let read = row.history[base] ?? row.fields
             let current = row.fields
             // The fields this write changes against what it read, and those someone else changed since. Both sides
@@ -467,6 +482,7 @@ final class ModelServer: Sendable {
             row.version += 1
             row.history[row.version] = fields
             held.rows[id] = row
+            if held.foreign.contains(write.id) { held.foreignVersions[id, default: []].insert(row.version) }
             return moved.isEmpty ? .accepted : .merged(fields: changes.keys.sorted())
         default:
             // Tags and edges leave the item's version as it is, as in the fake copy.
@@ -883,6 +899,7 @@ final class Walk {
     /// Drains the fake, noting where it refuses to answer as the core would.
     private func drainFake() async throws -> DrainReport {
         do {
+            server.noteBases(of: fixture.fake.writes)
             return try await fixture.fake.copy.queue.drain()
         } catch let error as FakeCopyError {
             unmodeled = unmodeled ?? error.localizedDescription

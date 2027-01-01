@@ -1019,6 +1019,10 @@ struct PadSearchState: Equatable {
     var query = ""
     var current = 0
     var total = 0
+    /// InkKit stops counting at 10,000 matches, and `total` is then a lower bound.
+    var capped = false
+
+    var totalLabel: String { capped ? "\(total)+" : "\(total)" }
 
     init(query: String = "") { self.query = query }
 
@@ -1029,5 +1033,6 @@ struct PadSearchState: Equatable {
         self.query = query
         self.current = current
         self.total = total
+        capped = message["capped"] as? Bool ?? false
     }
 }

@@ -630,7 +630,8 @@ final class MarkdownUITests: PadUITestCase {
             XCTAssertFalse(app.buttons["documentError"].exists)
             let result = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
             app.typeKey("a", modifierFlags: .command)
-            paste(result, into: app)
+            // InkKit keeps a final line break pasted at the end of a document as an empty paragraph.
+            paste(String(result.dropLast()), into: app)
             copyMarkdown(app, expecting: result)
         }
         app.typeKey("a", modifierFlags: .command)

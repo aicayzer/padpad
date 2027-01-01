@@ -138,13 +138,13 @@ struct PadMarkdownFindBar: View {
     private var canReplace: Bool { hasMatches && editor.canReplace }
     private var matchLabel: String {
         let state = editor.searchState
-        if state.total > 0 && state.current == 0 { return state.total == 1 ? "1 match" : "\(state.total) matches" }
-        return "\(state.current)/\(state.total)"
+        if state.total > 0 && state.current == 0 { return state.total == 1 ? "1 match" : "\(state.totalLabel) matches" }
+        return "\(state.current)/\(state.totalLabel)"
     }
     private var matchAccessibilityLabel: String {
         let state = editor.searchState
-        if state.total > 0 && state.current == 0 { return state.total == 1 ? "1 match" : "\(state.total) matches" }
-        return "\(state.current) of \(state.total) matches"
+        if state.total > 0 && state.current == 0 { return state.total == 1 ? "1 match" : "\(state.totalLabel) matches" }
+        return "\(state.current) of \(state.totalLabel) matches"
     }
 
     var body: some View {

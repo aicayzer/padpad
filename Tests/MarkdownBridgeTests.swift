@@ -102,16 +102,16 @@ struct MarkdownBridgeTests {
             }
             return fields(content).first { $0.placeholderString == name }
         }
-        func post(_ type: NSEvent.EventType, at point: NSPoint) throws {
-            NSApp.postEvent(try #require(NSEvent.mouseEvent(
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
-            )), atStart: false)
+            ))
         }
         func queue(clicks: [NSPoint], then letter: String) throws {
             for point in clicks {
-                try post(.leftMouseDown, at: point)
-                try post(.leftMouseUp, at: point)
+                NSApp.postEvent(try mouse(.leftMouseDown, at: point), atStart: false)
+                NSApp.postEvent(try mouse(.leftMouseUp, at: point), atStart: false)
             }
             NSApp.postEvent(try #require(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -125,20 +125,24 @@ struct MarkdownBridgeTests {
         editor.showingReplacement = true
         try await waitUntil("the whole bar to open") { field("Find") != nil && field("Replace with") != nil }
         try await settleRunLoop()
-        func centre(_ name: String) throws -> NSPoint {
+        func center(_ name: String) throws -> NSPoint {
             let field = try #require(field(name))
             return field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
         }
-        let find = try centre("Find")
-        let replace = try centre("Replace with")
+        let find = try center("Find")
+        let replace = try center("Replace with")
         let width = try #require(field("Find")).bounds.width
         let arrow = NSPoint(x: find.x - width / 2 - 30, y: find.y)
-        for x in stride(from: arrow.x - 6, through: find.x + width / 2 + 100, by: 4) {
-            for y in stride(from: replace.y - 16, through: find.y + 16, by: 3) {
-                let hit = content.hitTest(content.superview?.convert(NSPoint(x: x, y: y), from: nil) ?? .zero)
-                #expect(hit !== editor.webView && hit?.isDescendant(of: editor.webView) != true, "The bar lets a click through at \(x), \(y)")
+        func expectNoClickThrough(from bottom: CGFloat, _ state: String) {
+            for x in stride(from: arrow.x - 6, through: find.x + width / 2 + 100, by: 4) {
+                for y in stride(from: bottom - 14, through: find.y + 14, by: 2) {
+                    let hit = content.hitTest(content.superview?.convert(NSPoint(x: x, y: y), from: nil) ?? .zero)
+                    #expect(hit !== editor.webView && hit?.isDescendant(of: editor.webView) != true,
+                            "\(state) lets a click through at \(x), \(y)")
+                }
             }
         }
+        expectNoClickThrough(from: replace.y, "The open bar")
 
         editor.dismissFind()
         try await waitUntil("the bar to close") { field("Find") == nil }
@@ -153,6 +157,13 @@ struct MarkdownBridgeTests {
         try queue(clicks: [arrow, replace], then: "r")
         try await waitUntil("the letter to reach Replace") { editor.replacementText == "r" }
         #expect(editor.searchText == "f")
+
+        // The arrow's own click opens the row, and nothing has run since.
+        editor.showingReplacement = false
+        try await settleRunLoop()
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { NSApp.sendEvent(try mouse(type, at: arrow)) }
+        #expect(editor.showingReplacement)
+        expectNoClickThrough(from: replace.y, "The opening row")
         #expect(try await editor.webView.evaluateJavaScript("window.padClicks") as? Int == 0)
         #expect(try await editor.snapshot() == nil, "A note that nobody changed has no snapshot")
     }

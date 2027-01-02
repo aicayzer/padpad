@@ -64,6 +64,7 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
     /// A click already waiting when the bar opens is handled before SwiftUI's next update, so without this it
     /// would reach the note where the bar is about to stand.
     private func layOutFindBar() { webView.window?.contentView?.layoutSubtreeIfNeeded() }
+
     private(set) var searchState = PadSearchState()
     var searchText = ""
     var replacementText = ""

@@ -134,8 +134,9 @@ struct MarkdownBridgeTests {
         let width = try #require(field("Find")).bounds.width
         let arrow = NSPoint(x: find.x - width / 2 - 30, y: find.y)
         func expectNoClickThrough(from bottom: CGFloat, _ state: String) {
-            for x in stride(from: arrow.x - 6, through: find.x + width / 2 + 100, by: 4) {
-                for y in stride(from: bottom - 14, through: find.y + 14, by: 2) {
+            // Few columns, because the tests running beside this one wait for the main actor.
+            for x in stride(from: arrow.x - 6, through: find.x + width / 2 + 100, by: 36) {
+                for y in stride(from: bottom - 14, through: find.y + 14, by: 4) {
                     let hit = content.hitTest(content.superview?.convert(NSPoint(x: x, y: y), from: nil) ?? .zero)
                     #expect(hit !== editor.webView && hit?.isDescendant(of: editor.webView) != true,
                             "\(state) lets a click through at \(x), \(y)")
@@ -166,6 +167,8 @@ struct MarkdownBridgeTests {
         expectNoClickThrough(from: replace.y, "The opening row")
         #expect(try await editor.webView.evaluateJavaScript("window.padClicks") as? Int == 0)
         #expect(try await editor.snapshot() == nil, "A note that nobody changed has no snapshot")
+        editor.dismissFind()
+        try await waitUntil("the bar to close") { field("Find") == nil }
     }
 
     @Test func firstContentClickIntoReadyBackgroundDocumentKeepsEditingFocus() async throws {

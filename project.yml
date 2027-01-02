@@ -17,7 +17,7 @@ packages:
     url: https://github.com/sindresorhus/KeyboardShortcuts
     exactVersion: "3.1.0"
   # Keep at the same version as @withmarfa/inkkit in editor/package.json.
-  InkKitRTF: { url: https://github.com/withmarfa/inkkit, exactVersion: "0.8.13" }
+  InkKitRTF: { url: https://github.com/withmarfa/inkkit, exactVersion: "0.8.14" }
   # The package speaks one Marfa contract; a server on another one refuses PadPad until it updates.
   Marfa: { url: https://github.com/withmarfa/marfa-swift, exactVersion: "0.0.151" }
 settings:

@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/withmarfa/inkkit",
       "state" : {
-        "revision" : "1125de77b570134189f1e861a6c5e72831316fa0",
-        "version" : "0.8.13"
+        "revision" : "5b091b9231a94789055ddc1ca848eeb4c5662545",
+        "version" : "0.8.14"
       }
     },
     {

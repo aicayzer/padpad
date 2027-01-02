@@ -1134,7 +1134,7 @@
 			repositoryURL = "https://github.com/withmarfa/inkkit";
 			requirement = {
 				kind = exactVersion;
-				version = 0.8.13;
+				version = 0.8.14;
 			};
 		};
 		EE09DD9A0C0FF5FAAA0F8971 /* XCRemoteSwiftPackageReference "marfa-swift" */ = {

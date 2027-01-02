@@ -53,10 +53,18 @@ final class PadMarkdownEditorController: NSObject, PadDiagnosticSource {
                 searchState = PadSearchState()
                 if oldValue && isReady { find(direction: 0) }
             }
+            if showingFind { layOutFindBar() }
         }
     }
     @ObservationIgnored private let findInputResponder = OverlayInputResponder()
-    var showingReplacement = false
+    var showingReplacement = false {
+        didSet { if showingReplacement { layOutFindBar() } }
+    }
+
+    /// A click already waiting when the bar opens is handled before SwiftUI's next update, so without this it
+    /// would reach the note where the bar is about to stand.
+    private func layOutFindBar() { webView.window?.contentView?.layoutSubtreeIfNeeded() }
+
     private(set) var searchState = PadSearchState()
     var searchText = ""
     var replacementText = ""

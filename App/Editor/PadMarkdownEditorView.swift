@@ -150,9 +150,11 @@ struct PadMarkdownFindBar: View {
     var body: some View {
         HStack(spacing: 4) {
             iconButton(editor.showingReplacement ? "Hide Replacement" : "Show Replacement", symbol: "chevron.right") {
-                withAnimation(.easeInOut(duration: 0.16)) { editor.showingReplacement.toggle() }
+                editor.showingReplacement.toggle()
             }
             .rotationEffect(.degrees(editor.showingReplacement ? 90 : 0))
+            // Only the arrow: until a row that slides open has its full height, a click on its edge goes through it.
+            .animation(.easeInOut(duration: 0.16), value: editor.showingReplacement)
             .accessibilityValue(editor.showingReplacement ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("find.disclosure")
 

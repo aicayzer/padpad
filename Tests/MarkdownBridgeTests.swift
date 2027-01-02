@@ -63,6 +63,114 @@ struct MarkdownBridgeTests {
         #expect(!editor.showingFind && !editor.showingReplacement && editor.searchText.isEmpty)
     }
 
+    /// Events wait in the queue while the app is busy, so each is handled before the next screen update.
+    @Test func clicksOnAFindBarThatIsStillOpeningNeverReachTheNote() async throws {
+        let suite = "pad-find-clicks-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults.tracked(suiteName: suite))
+        defaults.set(true, forKey: "pad.onboardingCompleted")
+        defaults.set(false, forKey: "pad.saveAutomatically")
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(suite).md")
+        try "First\n\nSecond\n\nThird\n".write(to: file, atomically: true, encoding: .utf8)
+        let activation = NSWorkspace.OpenConfiguration()
+        activation.activates = true
+        activation.addsToRecentItems = false
+        let running = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: activation)
+        try #require(running.processIdentifier == ProcessInfo.processInfo.processIdentifier)
+        let oldPolicy = NSApp.activationPolicy()
+        let settings = AppSettings(defaults: defaults, ownsActivationPolicy: true)
+        let workspace = PadWorkspace(settings: settings, defaults: defaults, presentAlert: AlertRecorder().present)
+        workspace.open(file)
+        let document = try #require(workspace.document(at: file))
+        let window = try #require(document.nativeWindow)
+        defer {
+            window.orderOut(nil); window.contentView = nil
+            NSApp.setActivationPolicy(oldPolicy)
+            defaults.discardDomain(suite)
+            try? FileManager.default.removeItem(at: file)
+        }
+        try await waitUntil("the Markdown editor to mount") { document.markdownEditor != nil }
+        let editor = try #require(document.markdownEditor)
+        try await ready(editor)
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        try await waitUntil("the window to become key") { window.isKeyWindow }
+        let content = try #require(window.contentView)
+        func field(_ name: String) -> OverlayTextField? {
+            func fields(_ view: NSView) -> [OverlayTextField] {
+                if let field = view as? OverlayTextField { return [field] }
+                return view.subviews.flatMap(fields)
+            }
+            return fields(content).first { $0.placeholderString == name }
+        }
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+        }
+        func queue(clicks: [NSPoint], then letter: String) throws {
+            for point in clicks {
+                NSApp.postEvent(try mouse(.leftMouseDown, at: point), atStart: false)
+                NSApp.postEvent(try mouse(.leftMouseUp, at: point), atStart: false)
+            }
+            NSApp.postEvent(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: letter,
+                charactersIgnoringModifiers: letter, isARepeat: false, keyCode: 6
+            )), atStart: false)
+        }
+
+        // Where the bar and its fields stand once it has opened.
+        editor.showingFind = true
+        editor.showingReplacement = true
+        try await waitUntil("the whole bar to open") { field("Find") != nil && field("Replace with") != nil }
+        try await settleRunLoop()
+        func center(_ name: String) throws -> NSPoint {
+            let field = try #require(field(name))
+            return field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+        }
+        let find = try center("Find")
+        let replace = try center("Replace with")
+        let width = try #require(field("Find")).bounds.width
+        let arrow = NSPoint(x: find.x - width / 2 - 30, y: find.y)
+        func expectNoClickThrough(from bottom: CGFloat, _ state: String) {
+            // Few columns, because the tests running beside this one wait for the main actor.
+            for x in stride(from: arrow.x - 6, through: find.x + width / 2 + 100, by: 36) {
+                for y in stride(from: bottom - 14, through: find.y + 14, by: 4) {
+                    let hit = content.hitTest(content.superview?.convert(NSPoint(x: x, y: y), from: nil) ?? .zero)
+                    #expect(hit !== editor.webView && hit?.isDescendant(of: editor.webView) != true,
+                            "\(state) lets a click through at \(x), \(y)")
+                }
+            }
+        }
+        expectNoClickThrough(from: replace.y, "The open bar")
+
+        editor.dismissFind()
+        try await waitUntil("the bar to close") { field("Find") == nil }
+        _ = try await editor.webView.evaluateJavaScript("""
+        window.padClicks = 0;
+        document.addEventListener('mousedown', () => { window.padClicks += 1 }, true);
+        true
+        """)
+        editor.showingFind = true
+        try queue(clicks: [find], then: "f")
+        try await waitUntil("the letter to reach Find") { editor.searchText == "f" }
+        try queue(clicks: [arrow, replace], then: "r")
+        try await waitUntil("the letter to reach Replace") { editor.replacementText == "r" }
+        #expect(editor.searchText == "f")
+
+        // The arrow's own click opens the row, and nothing has run since.
+        editor.showingReplacement = false
+        try await settleRunLoop()
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { NSApp.sendEvent(try mouse(type, at: arrow)) }
+        #expect(editor.showingReplacement)
+        expectNoClickThrough(from: replace.y, "The opening row")
+        #expect(try await editor.webView.evaluateJavaScript("window.padClicks") as? Int == 0)
+        #expect(try await editor.snapshot() == nil, "A note that nobody changed has no snapshot")
+        editor.dismissFind()
+        try await waitUntil("the bar to close") { field("Find") == nil }
+    }
+
     @Test func firstContentClickIntoReadyBackgroundDocumentKeepsEditingFocus() async throws {
         let suite = "pad-background-click-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults.tracked(suiteName: suite))
